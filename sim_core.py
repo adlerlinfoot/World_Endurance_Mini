@@ -16,6 +16,11 @@ DT = 0.05
 CAR_SCALE = 0.75
 CAR_LENGTH = round(4.8 * CAR_SCALE, 2)
 CAR_WIDTH = 2.0 * CAR_SCALE
+MAX_BALLAST_KG = 45.0
+BALLAST_STEP_KG = 10.0
+MANUFACTURER_BALLAST_KG = {
+    "Toyota": 30.0, "BMW": 20.0, "Ferrari": 15.0, "Cadillac": 10.0, "Alpine": 5.0,
+}
 MIN_HEADWAY = 7.0
 LATERAL_OVERLAP = 0.72
 PASS_CLEARANCE = 0.75
@@ -219,13 +224,14 @@ class CarClass:
     corner_pace: float
     porsche_pace: float
     fuel_laps: float
+    base_mass: float
 
 
 CLASSES = {
     # Race targets leave margin below the traction threshold through the
     # modeled corner complexes. The fast Porsche sweepers carry more speed.
-    "HY": CarClass(95.0, 10.5, 28.0, 27.5, 0.833, 0.958, 13.5),
-    "GT3": CarClass(80.5, 7.2, 19.5, 19.0, 0.933, 0.937, 15.5),
+    "HY": CarClass(95.0, 10.5, 28.0, 27.5, 0.833, 0.958, 13.5, 1030.0),
+    "GT3": CarClass(80.5, 7.2, 19.5, 19.0, 0.933, 0.937, 15.5, 1300.0),
 }
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +333,10 @@ def wear_grip(wear):
 
 def tire_scalar(temp, wear):
     return SOFT_PEAK_GRIP * thermal_grip(temp) * wear_grip(wear)
+
+
+def ballast_scalar(base_mass, ballast_kg):
+    return base_mass / (base_mass + ballast_kg)
 
 
 def mass_scalar(fuel_frac):
@@ -433,6 +443,7 @@ class Simulation:
         self.impact_rng = np.random.default_rng([self.seed, 32])
         self.reaction_rng = np.random.default_rng([self.seed, 33])
         self.archetype_factors = np.empty((0, 3))
+        self.ballast_kg = np.empty(0)
         for field, default in INCIDENT_FIELDS.items():
             setattr(self, field, np.empty(0, dtype=type(default)))
         self.incidents = deque(maxlen=16)
@@ -465,6 +476,8 @@ class Simulation:
         self.entries.append(Entry(f"{category}-{slot + 1}", category, model, number, color, accent))
         spec = CLASSES[category]
         archetype = ARCHETYPES.get(model, DEFAULT_ARCHETYPE)
+        ballast_kg = MANUFACTURER_BALLAST_KG.get(model.split(maxsplit=1)[0], 0.0)
+        self.ballast_kg = np.append(self.ballast_kg, ballast_kg)
         self.archetype_factors = np.vstack((self.archetype_factors, [archetype.launch, archetype.wear, archetype.hazard]))
         for field, default in INCIDENT_FIELDS.items():
             value = category == "GT3" if field == "is_gt3" else default
@@ -484,9 +497,11 @@ class Simulation:
         self.pace = np.vstack((self.pace, pace))
         if grid_x is None:
             index, x = sector_at(progress)
-            speed = min(61.0, 0.92 * params[0], pace[index] * sqrt(params[3] * RADII[index]))
+            inertia = ballast_scalar(spec.base_mass, ballast_kg)
+            grip = params[3:4] * inertia**0.45
+            speed = min(61.0, 0.92 * params[0], pace[index] * sqrt(grip[0] * RADII[index]))
             speed = min(speed, braking_target(np.array([progress % TRACK_LENGTH]), np.array([speed]),
-                                              params[3:4], params[2:3] * 0.985,
+                                              grip, params[2:3] * 0.985 * inertia,
                                               pace[IS_CORNER])[0])
         else:
             x, speed = grid_x, GRID_SPEED
@@ -536,7 +551,7 @@ class Simulation:
                           "lap_times", "last_lap", "parameters", "pace", "driver_style", "fuel_frac",
                           "fuel_per_m", "tire_wear", "tire_temp", "traffic_mem", "pit_armed",
                           "pit_phase", "pit_origin", "pit_box", "pit_remaining", "pit_total",
-                          "pit_fresh_tires", "pit_stops", "archetype_factors", *INCIDENT_FIELDS):
+                          "pit_fresh_tires", "pit_stops", "archetype_factors", "ballast_kg", *INCIDENT_FIELDS):
                 setattr(self, field, getattr(self, field)[:end])
             self.pass_leader[self.pass_leader >= end] = -1
         elif not self.steps:
@@ -598,6 +613,14 @@ class Simulation:
         self.pit_phase[car] = PitPhase.RACE
         self._runoff(car, side, inf)
         self.runoff_x[car] = side * 1.95
+
+    def adjust_ballast(self, car_id: str, *, reset: bool = False) -> float:
+        """Add 10 kg up to the limit, or remove all ballast for a demo run."""
+        for i, entry in enumerate(self.entries):
+            if entry.id == car_id:
+                self.ballast_kg[i] = 0.0 if reset else min(MAX_BALLAST_KG, self.ballast_kg[i] + BALLAST_STEP_KG)
+                return float(self.ballast_kg[i])
+        raise ValueError("That car is no longer in the field.")
 
     def trigger_problem(self, car_id: str, problem: Problem) -> Entry:
         """Apply a chosen demo fault independently of the random incident switch."""
@@ -960,7 +983,9 @@ class Simulation:
         cool = np.where(corner, 0.0, TIRE_COOL * (self.tire_temp - AMBIENT_TEMP) * self.speed**2)
         self.tire_temp = np.maximum(AMBIENT_TEMP, self.tire_temp + (heat - cool) * DT)
         overload = np.maximum(0, required / np.maximum(grip, 1e-9) - 0.90)
-        wear = WEAR_PER_LAP * distance / TRACK_LENGTH + TIRE_SCRUB * overload * DT * self.stint_speed * usage
+        ballast_wear = 1.0 + 0.0025 * self.ballast_kg
+        wear = WEAR_PER_LAP * ballast_wear * distance / TRACK_LENGTH
+        wear += TIRE_SCRUB * overload * DT * self.stint_speed * usage
         self.tire_wear += wear * self.archetype_factors[:, 1]
 
     def step(self, count: int = 1):
@@ -1007,13 +1032,15 @@ class Simulation:
         tire = tire_scalar(self.tire_temp, self.tire_wear)
         puncture = self.problem == Problem.PUNCTURE
         tire *= np.where(puncture, 0.82, 1.0)
-        mass = mass_scalar(self.fuel_frac)
+        base_mass = np.where(self.is_gt3, CLASSES["GT3"].base_mass, CLASSES["HY"].base_mass)
+        inertia = ballast_scalar(base_mass, self.ballast_kg)
+        mass = mass_scalar(self.fuel_frac) * inertia
         top = top * self.aero * (0.97 + 0.03 * np.minimum(tire, 1.0))
         braking = braking * tire * mass * np.where(self.problem == Problem.BRAKE_FADE, 0.80, 1.0)
         tow, dirty_air = self._wake(traffic_gaps)
         self._pace_modes(traffic_gaps, race, curve, dirty_air, yellow)
         self.sigma_air = np.where(race & ~yellow, np.where(curve, dirty_air, tow), 1.0)
-        grip = lateral * tire * dirty_air * self.damage_grip * PACE_GRIP[self.pace_mode]
+        grip = lateral * inertia**0.45 * tire * dirty_air * self.damage_grip * PACE_GRIP[self.pace_mode]
         pace_wave = 1.0 + 0.003 * np.sin(self.progress * 2 * np.pi / (0.71 * TRACK_LENGTH) + self.driver_style[:, 3])
         elapsed_in_sector = y - STARTS[segment]
         entry_margin = np.maximum(0, 1 - elapsed_in_sector / 65)
@@ -1187,7 +1214,7 @@ class Simulation:
                     "pit_phase": PitPhase(self.pit_phase[i]).name.lower(), "pit_box": float(self.pit_box[i]),
                     "pit_remaining": float(self.pit_remaining[i]), "pit_total": float(self.pit_total[i]),
                     "pit_fresh_tires": bool(self.pit_fresh_tires[i]), "pit_stops": int(self.pit_stops[i]),
-                    "pace_mode": PaceMode(self.pace_mode[i]).name,
+                    "pace_mode": PaceMode(self.pace_mode[i]).name, "ballast_kg": float(self.ballast_kg[i]),
                     "problem": Problem(self.problem[i]).name,
                     "repair_pending": bool(self.repair[i]), "dnf": bool(self.retired[i]),
                     "spin_remaining": max(0.0, float(self.spin_until[i] - self.time)),

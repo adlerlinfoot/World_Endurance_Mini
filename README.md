@@ -55,6 +55,8 @@ The dashboard starts with **Crashes** and **Mechanical Problems** off. Enable ei
 
 To demonstrate a specific fault, choose it under **Demo problem**, click **Target car**, then click a car in a circuit view or on the leaderboard. The control applies one fault per use, even while paused or with random mechanical problems off.
 
+The leaderboard shows each car's ballast. Select a car and use **+10 kg** to add weight up to 45 kg, or **Reset to 0 kg** to remove it. The race reset restores manufacturer starting ballast. Added mass reduces acceleration, braking and lateral grip, and increases distance-based tire wear.
+
 ## Pace calibration
 
 The AI targets 83.3% of the reference grip-limited corner speed for Hypercar and 93.3% for LMGT3. In the Porsche Curves those targets are 95.8% and 93.7%, yielding about 265 km/h and 215 km/h. Temperature and wear affect the actual traction and braking available on each lap. Seeded drivers vary in their following distance, passing threshold, preferred side and pace. Seed 42 at 1× stint speed gives the following start/finish times.
@@ -63,7 +65,7 @@ The AI targets 83.3% of the reference grip-limited corner speed for Hypercar and
 | --- | ---: | ---: | ---: |
 | `Simulation(1, 0, seed=42)` | 3:28.017 | 3:27.028 | 0 |
 | `Simulation(0, 1, seed=42)` | 3:57.613 | 3:56.640 | 0 |
-| `Simulation(12, 0, seed=42)` | 3:27.223–3:35.038 | 3:26.021–3:28.552 | 0 |
+| `Simulation(12, 0, seed=42)` | 3:27.227–3:36.105 | 3:26.359–3:28.639 | 0 |
 
 The solo runs isolate clean air. In a full Hypercar grid, launch traffic spreads out the first laps. [FIA WEC 2025 Le Mans race classification](https://www.fiawec.com/en/race/summary/4933)
 

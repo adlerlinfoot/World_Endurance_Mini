@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from sim_core import (
-    AMBIENT_TEMP, CAR_LENGTH, CAR_SCALE, CAR_WIDTH, DT, LANE_LIMIT, LANE_WIDTH, MIN_HEADWAY,
+    AMBIENT_TEMP, MAX_BALLAST_KG, CAR_LENGTH, CAR_SCALE, CAR_WIDTH, DT, LANE_LIMIT, LANE_WIDTH, MIN_HEADWAY,
     ON_TRACK_LIMIT, PIT_BOX_X, PIT_ENTRY, PIT_EXIT, PIT_LIMIT, PIT_MERGE_X, PIT_SPEED_LINE, PIT_X,
     REPAIR_SECONDS, SEGMENTS, SPIN_SECONDS, TIRE_SERVICE_SECONDS, TRACK_LENGTH, WAKE_LATERAL_RANGE,
     WAKE_LENGTH, Problem, Simulation,
@@ -51,7 +51,14 @@ class DemoProblem(Command):
     generation: Annotated[int, Field(ge=0)]
 
 
-COMMAND = TypeAdapter(Annotated[Configure | Pause | Reset | DemoProblem, Field(discriminator="type")])
+class Ballast(Command):
+    type: Literal["ballast"]
+    car_id: Annotated[str, Field(pattern=r"^(HY|GT3)-[1-9][0-9]?$")]
+    action: Literal["add", "reset"]
+    generation: Annotated[int, Field(ge=0)]
+
+
+COMMAND = TypeAdapter(Annotated[Configure | Pause | Reset | DemoProblem | Ballast, Field(discriminator="type")])
 TRACK = {
     "type": "track",
     "length": TRACK_LENGTH,
@@ -62,6 +69,7 @@ TRACK = {
     "lane_min": -LANE_LIMIT,
     "lane_max": LANE_LIMIT,
     "on_track_limit": ON_TRACK_LIMIT,
+    "max_ballast_kg": MAX_BALLAST_KG,
     "lane_width": LANE_WIDTH,
     "wake": WAKE_LENGTH,
     "wake_lateral_range": WAKE_LATERAL_RANGE,
@@ -96,7 +104,7 @@ class Race:
         self.updated.set()
         self.updated = asyncio.Event()
 
-    def command(self, message: Configure | Pause | Reset | DemoProblem):
+    def command(self, message: Configure | Pause | Reset | DemoProblem | Ballast):
         if isinstance(message, Configure):
             if message.hypercars is not None and message.hypercars != self.sim.hypercars:
                 self.sim.reset(message.hypercars, message.gt3)
@@ -116,6 +124,8 @@ class Race:
             self.paused = message.paused
         elif isinstance(message, DemoProblem):
             return self.demo_problem(message)
+        elif isinstance(message, Ballast):
+            return self.change_ballast(message)
         else:
             self.sim.reset()
             self.remainder = 0
@@ -131,6 +141,17 @@ class Race:
             return {**response, "message": str(error)}
         self.publish()
         return {**response, "ok": True, "message": f"Demo applied to #{entry.number} {entry.model}. See the incident feed."}
+
+    def change_ballast(self, message: Ballast) -> dict:
+        response = {"type": "ballast_result", "car_id": message.car_id, "ok": False}
+        if message.generation != self.sim.generation:
+            return {**response, "message": "The race has reset. Select a car from the new grid."}
+        try:
+            self.sim.adjust_ballast(message.car_id, reset=message.action == "reset")
+        except ValueError as error:
+            return {**response, "message": str(error)}
+        self.publish()
+        return {**response, "ok": True}
 
     async def run(self):
         loop = asyncio.get_running_loop()

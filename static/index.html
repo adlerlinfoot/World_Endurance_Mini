@@ -109,6 +109,14 @@
   .race-flag[data-yellow=true], .incident-feed [data-yellow=true] { color: #f7ce66; }
   .pace { display: block; width: fit-content; padding: 1px 4px; margin-top: 3px; border-radius: 3px;
     font-size: .59rem; letter-spacing: .02em; background: #26303e; color: #c0ccdb; }
+  .car-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 4px; margin-top: 3px; }
+  .car-badges .pace { margin-top: 0; }
+  .ballast-badge { padding: 1px 4px; border-radius: 3px; background: #353028; color: #f0ce94; font-size: .59rem; }
+  .ballast-controls { border-top: 1px solid var(--border); padding: 10px 12px; }
+  .ballast-controls h3 { margin: 0 0 3px; font-size: .78rem; }
+  #ballast-selection, #ballast-status { margin: 0; font-size: .7rem; color: var(--muted); }
+  #ballast-status:not(:empty) { margin-top: 5px; }
+  .ballast-controls .buttons { margin-top: 7px; }
   .pace[data-mode=PUSH] { color: var(--lime); background: #293823; }
   .pace[data-mode=SAVE] { color: var(--blue); background: #203543; }
   .pace[data-mode=DNF] { color: #ff9c9c; background: #462830; }
@@ -317,6 +325,15 @@
             <tbody id="standings"><tr><td class="empty" colspan="8">Waiting for race data</td></tr></tbody>
           </table>
         </div>
+        <div class="ballast-controls" role="group" aria-labelledby="ballast-heading">
+          <h3 id="ballast-heading">Ballast</h3>
+          <p id="ballast-selection">Select a car to adjust its ballast.</p>
+          <div class="buttons">
+            <button id="ballast-add" type="button" disabled>+10 kg</button>
+            <button id="ballast-reset" type="button" disabled>Reset to 0 kg</button>
+          </div>
+          <p id="ballast-status" role="status"></p>
+        </div>
       </section>
     </aside>
   </main>
@@ -378,6 +395,10 @@ function connect() {
       buildMap();
       return;
     }
+    if (data.type === "ballast_result") {
+      if (selectedCar === data.car_id) $("ballast-status").textContent = data.ok ? "" : data.message;
+      return;
+    }
     if (data.type === "demo_result") {
       if (demoPending) {
         demoPending = false;
@@ -392,6 +413,7 @@ function connect() {
       effects.length = 0;
       lastIncident = -2;
       lastTableAt = -Infinity;
+      $("ballast-status").textContent = "";
     }
     if (state && (data.speed !== state.speed || data.paused !== state.paused)) frames.length = 0;
     state = data;
@@ -405,7 +427,11 @@ function connect() {
       history.push({ time: data.time, spread: data.gap_std, lead: data.p1_p2_gap });
       while (history.length > 1 && history[1].time < data.time - 90) history.shift();
     }
-    if (selectedCar && !data.cars.some(car => car.id === selectedCar)) selectedCar = null;
+    if (selectedCar && !data.cars.some(car => car.id === selectedCar)) {
+      selectedCar = null;
+      $("ballast-status").textContent = "";
+    }
+    updateBallastControls();
     controls.forEach(control => { control.disabled = false; });
     updateTelemetry();
   };
@@ -413,6 +439,7 @@ function connect() {
     status("Reconnecting");
     controls.forEach(control => { control.disabled = true; });
     state = undefined;
+    updateBallastControls();
     demoPending = false;
     setDemoTargeting(false, demoHint);
     pending.clear();
@@ -511,6 +538,20 @@ function updateTelemetry() {
   if (receivedAt - lastTableAt > 230) renderTable();
 }
 
+function updateBallastControls() {
+  const car = selectedCar && state?.cars.find(item => item.id === selectedCar);
+  const label = car ? `#${car.number} ${car.model} · +${car.ballast_kg} kg` : "Select a car to adjust its ballast.";
+  if ($("ballast-selection").textContent !== label) $("ballast-selection").textContent = label;
+  $("ballast-add").disabled = !car || car.ballast_kg >= track?.max_ballast_kg;
+  $("ballast-reset").disabled = !car || car.ballast_kg === 0;
+}
+
+for (const [id, action] of [["ballast-add", "add"], ["ballast-reset", "reset"]]) {
+  $(id).onclick = () => {
+    if (state && selectedCar) send({ type: "ballast", action, car_id: selectedCar, generation: state.generation });
+  };
+}
+
 function renderTable() {
   lastTableAt = receivedAt;
   if (!state) return;
@@ -541,7 +582,14 @@ function renderTable() {
     badge.className = "pace";
     badge.dataset.mode = car.dnf ? "DNF" : (car.pace_mode || "STANDARD");
     badge.textContent = badge.dataset.mode;
-    name.append(number, car.model, badge);
+    const ballast = document.createElement("span");
+    ballast.className = "ballast-badge";
+    ballast.textContent = `+${car.ballast_kg} kg`;
+    ballast.title = "Active ballast";
+    const badges = document.createElement("div");
+    badges.className = "car-badges";
+    badges.append(badge, ballast);
+    name.append(number, car.model, badges);
     row.insertCell().textContent = car.laps;
     const gap = row.insertCell();
     gap.textContent = car.dnf ? "DNF" : car.rank === 1 ? "—" : car.gap >= 1000 ? `+${(car.gap / 1000).toFixed(1)}k` : `+${car.gap.toFixed(1)}`;
@@ -637,6 +685,8 @@ function selectCar(id) {
     return;
   }
   selectedCar = selectedCar === id ? null : id;
+  $("ballast-status").textContent = "";
+  updateBallastControls();
   renderTable();
 }
 

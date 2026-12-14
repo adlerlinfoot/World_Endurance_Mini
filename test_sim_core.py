@@ -143,6 +143,52 @@ class SimulationTests(unittest.TestCase):
         expected = np.sqrt(27.5 * 62 + 2 * BRAKING_EFFICIENCY * 28 * (hairpin.start - y[1:] - speed[1:] * DT))
         np.testing.assert_allclose(cap[1:], expected)
 
+    def test_ballast_defaults_cap_and_grid_lifecycle(self):
+        sim = Simulation(9, 8)
+        expected = [0, 15, 30, 10, 20, 5, 0, 0, 0, 0, 15, 0, 0, 0, 0, 0, 20]
+        np.testing.assert_array_equal(sim.ballast_kg, expected)
+        self.assertEqual(sim.adjust_ballast("HY-3"), 40)
+        self.assertEqual(sim.adjust_ballast("HY-3"), 45)
+        self.assertEqual(sim.adjust_ballast("HY-3"), 45)
+        self.assertEqual(sim.adjust_ballast("HY-3", reset=True), 0)
+        sim.step()
+        sim.set_gt3_count(1)
+        sim.set_gt3_count(8)
+        expected[2] = 0
+        np.testing.assert_array_equal(sim.ballast_kg, expected)
+        car = next(car for car in sim.snapshot()["cars"] if car["id"] == "HY-3")
+        self.assertEqual(car["ballast_kg"], 0)
+        sim.reset()
+        self.assertEqual(sim.ballast_kg[2], 30)
+
+    def test_ballast_scales_acceleration_braking_grip_and_lap_wear(self):
+        for counts, base_mass, car_id in (((1, 0), 1030, "HY-1"), ((0, 1), 1300, "GT3-1")):
+            inertia = base_mass / (base_mass + 45)
+            for station, speed in ((3100, 40), (4020, 75)):
+                changes, inputs = [], []
+                for loaded in (False, True):
+                    sim = Simulation(*counts)
+                    if loaded:
+                        for _ in range(5):
+                            sim.adjust_ballast(car_id)
+                    sim.progress[0] = station
+                    sim.speed[0] = sim.integrated_speed[0] = speed
+                    with patch("sim_core.braking_target", wraps=braking_target) as envelope:
+                        sim.step()
+                    changes.append(sim.speed[0] - speed)
+                    inputs.append(envelope.call_args.args[2:4])
+                self.assertAlmostEqual(changes[1], changes[0] * inertia)
+                self.assertAlmostEqual(inputs[1][0][0], inputs[0][0][0] * inertia**0.45)
+                self.assertAlmostEqual(inputs[1][1][0], inputs[0][1][0] * inertia)
+            sim = Simulation(*counts)
+            sim._update_stints(np.array([100.0]), np.array([False]), np.array([np.inf]), np.array([30.0]))
+            unladen = sim.tire_wear[0]
+            sim.tire_wear[0] = 0
+            for _ in range(5):
+                sim.adjust_ballast(car_id)
+            sim._update_stints(np.array([100.0]), np.array([False]), np.array([np.inf]), np.array([30.0]))
+            self.assertAlmostEqual(sim.tire_wear[0], unladen * 1.1125)
+
     def test_clean_air_race_pace_for_both_classes(self):
         for counts, low, high, porsche_kph in (((1, 0), 206, 209, 265), ((0, 1), 236, 240, 215)):
             with self.subTest(grid=counts):
@@ -395,7 +441,7 @@ class RaceIncidentTests(unittest.TestCase):
         sim._update_stints(np.full(3, 10.), np.zeros(3, dtype=bool), np.full(3, np.inf), np.full(3, 30.))
         ratios = np.array([1.0, 1.22, 0.82])
         fuel = (1 - sim.fuel_frac) / sim.fuel_per_m
-        wear = sim.tire_wear / sim.archetype_factors[:, 1]
+        wear = sim.tire_wear / (sim.archetype_factors[:, 1] * (1 + 0.0025 * sim.ballast_kg))
         np.testing.assert_allclose(fuel / fuel[0], ratios)
         np.testing.assert_allclose(wear / wear[0], ratios)
 
