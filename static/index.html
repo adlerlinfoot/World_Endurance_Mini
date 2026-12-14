@@ -619,7 +619,8 @@ function drawClearance(ctx, car, project, lineWidth) {
 }
 
 const focused = car => car.id === selectedCar || car.id === hoveredCar;
-const ASPHALT_WIDTH = 11.5;
+const TRACK_WIDTH_SCALE = 0.5;
+const ASPHALT_WIDTH = 11.5 * TRACK_WIDTH_SCALE;
 
 function mapPosition(distance, lane) {
   const [x, y, heading] = pointAt(wrap(distance, track.length));
@@ -654,7 +655,10 @@ function drawMap(cars) {
   // Draw the loop as one path for uninterrupted circuit edges.
   paths(ctx, [centerline]);
   ctx.closePath();
-  for (const [width, color] of [[17, "#0a1017"], [14, "#58677a"], [ASPHALT_WIDTH, "#273442"]]) {
+  for (const [width, color] of [
+    [17 * TRACK_WIDTH_SCALE, "#0a1017"], [14 * TRACK_WIDTH_SCALE, "#58677a"],
+    [ASPHALT_WIDTH, "#273442"],
+  ]) {
     ctx.lineWidth = width;
     ctx.strokeStyle = color;
     ctx.stroke();
@@ -666,7 +670,7 @@ function drawMap(cars) {
     ctx.lineWidth = ASPHALT_WIDTH;
     ctx.strokeStyle = segment.start === 12150 ? "#884333" : "#694a36";
     ctx.stroke();
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.6 * TRACK_WIDTH_SCALE;
     ctx.strokeStyle = trackColor(segment);
     ctx.stroke();
   }
@@ -674,6 +678,7 @@ function drawMap(cars) {
   ctx.save();
   ctx.translate(sx, sy);
   ctx.rotate(heading);
+  ctx.scale(1, TRACK_WIDTH_SCALE);
   for (let row = 0; row < 6; row++) {
     for (let col = 0; col < 2; col++) {
       ctx.fillStyle = (col + row) % 2 ? "#f1f5f8" : "#111923";
