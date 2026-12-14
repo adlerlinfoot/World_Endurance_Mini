@@ -574,8 +574,9 @@ const labelAnchors = [
 // A lane is exaggerated for readability, but follows the same map scale in
 // both views. The limits keep the overview legible on very small screens.
 function mapView(scale, minLaneWidth, maxLaneWidth = Infinity) {
-  const laneWidth = clamp(2.8 * scale, minLaneWidth, maxLaneWidth);
-  return { scale, laneWidth, roadWidth: 2.9 * laneWidth };
+  const referenceLaneWidth = clamp(2.8 * scale, minLaneWidth, maxLaneWidth);
+  const laneWidth = referenceLaneWidth / 2;
+  return { scale, referenceLaneWidth, laneWidth, roadWidth: 2.9 * laneWidth };
 }
 
 const knots = LE_MANS_WAYPOINTS.map(([x, y]) =>
@@ -841,12 +842,15 @@ function pitGeometry(view) {
   const end = track.length + exit;
   const taper = end - 300;
   const edgeLane = view.roadWidth / (2 * view.laneWidth);
-  const infieldLane = edgeLane + 2.75;
+  // Keep the pit road's infield placement and three-lane width independent
+  // of the racing ribbon. Only its connections move to the new track edge.
+  const pitScale = view.referenceLaneWidth / view.laneWidth;
+  const infieldLane = (edgeLane + 2.75) * pitScale;
   const [ax, ay, ah] = mapPosition(entry, edgeLane, view);
   // Leave space between Ford's apexes and the pit road, independent of the
   // close lateral coordinates used by the 1D collision model.
   const [sx, sy] = mapPosition(speed_line, infieldLane, view);
-  const [tx, ty] = mapPosition(taper, infieldLane - 0.55, view);
+  const [tx, ty] = mapPosition(taper, infieldLane - 0.55 * pitScale, view);
   const [ex, ey, eh] = mapPosition(end, edgeLane, view);
   const straightHeading = Math.atan2(ty - sy, tx - sx);
   const branchHeading = ah + 1.55;
@@ -858,7 +862,7 @@ function pitGeometry(view) {
   const straightLength = wrap(pointAt(taper)[3] - straightStart, roadStations.at(-1));
   return {
     entry, speedLine: speed_line, taper, end, edgeLane, straightStart, straightLength, straightHeading,
-    laneWidth: 0.78 * view.laneWidth / view.scale,
+    laneWidth: 0.78 * view.referenceLaneWidth / view.scale,
     approach,
     straight: [[sx, sy], [tx, ty]],
     merge: directedCurve([tx, ty], [ex, ey], straightHeading, eh),
@@ -953,7 +957,7 @@ function courseView(previous, scale, minLaneWidth, maxLaneWidth) {
   view.pit = pitGeometry(view);
   view.pitSurfaces = pitRoadSurfaces(view);
 
-  const curbWidth = Math.max(2.2, 0.28 * view.laneWidth);
+  const curbWidth = Math.max(1.1, 0.28 * view.laneWidth);
   // Let the asphalt mask the portion of each stripe that crosses the edge.
   const edge = (view.roadWidth / 2 + 0.2 * curbWidth) / view.laneWidth;
   view.curbWidth = curbWidth / scale;
@@ -988,7 +992,7 @@ function drawCircuit(ctx, view) {
   }
   // Draw the loop as one path for uninterrupted circuit edges.
   for (const [width, color] of [
-    [asphalt + 4 / view.scale, "#0a1017"], [asphalt + 2 / view.scale, "#566678"],
+    [asphalt + 2 / view.scale, "#0a1017"], [asphalt + 1 / view.scale, "#566678"],
   ]) {
     ctx.lineWidth = width;
     ctx.strokeStyle = color;
@@ -1020,7 +1024,7 @@ function drawCircuit(ctx, view) {
   ctx.translate(sx, sy);
   ctx.rotate(heading);
   const tile = asphalt / 6;
-  const depth = 3 / view.scale;
+  const depth = 1.5 / view.scale;
   for (let row = 0; row < 6; row++) {
     for (let col = 0; col < 2; col++) {
       ctx.fillStyle = (col + row) % 2 ? "#f1f5f8" : "#111923";
@@ -1164,12 +1168,13 @@ function drawLeaderCamera(cars, leader) {
   drawCircuit(ctx, view);
   drawSlipstream(ctx, cars, view);
 
-  const spriteSize = 0.13 * track.car_scale * view.laneWidth / zoom;
+  const spriteSize = 0.13 * track.car_scale * view.referenceLaneWidth / zoom;
+  const spriteWidth = 0.63 * spriteSize * view.laneWidth / view.referenceLaneWidth;
   for (const car of cars) {
     const [x, y, heading] = car.id === leader.id
       ? [leadX, leadY, tangent] : mapCarPosition(car, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
-    sprite(ctx, car, x, y, carHeading(car, heading), spriteSize, spriteSize * 0.63);
+    sprite(ctx, car, x, y, carHeading(car, heading), spriteSize, spriteWidth);
     drawServiceRing(ctx, car, x, y, zoom, 8);
   }
   ctx.restore();
