@@ -78,7 +78,7 @@ The car sprites simplify livery colours from multiple WEC seasons. [Iron Lynx Le
 
 ## Race audio
 
-Click **Sound ON** in the dashboard to unlock Web Audio. It follows P1 overall by default. The onboard selector can lock to another active car. The display shows the listening car, gear, RPM, and the number of nearby exterior voices. Up to four exterior cars fade in and out within 140 m. A continuous combustion layer follows the simulated RPM through coasting, braking, and the pit limiter. The cockpit blends in steady excerpts from matching onboard recordings under throttle, with quieter transmission and road noise. Cars without a usable recording retain their synthesized engine timbre. Pit effects use onboard recordings when available.
+Click **Sound ON** in the dashboard to unlock Web Audio. It follows P1 overall by default. The onboard selector can lock to another active car. The display shows the listening car, gear, RPM, and the number of nearby exterior voices. Up to four exterior cars fade in and out within 140 m. In the cockpit, a steady loop from that model’s actual onboard recording follows the simulated RPM through acceleration, coasting, braking, and the pit lane. Throttle changes the level and filtering of the same recording. A missing recording leaves that engine silent. Run the harvester to populate the local audio library.
 
 Install the optional harvesting dependencies with `python -m pip install -r requirements-audio.txt`. Install FFmpeg and put it on PATH or supply its location with `--ffmpeg`. For YouTube, install a JavaScript runtime supported by yt-dlp, such as Node or Deno. The harvester enables Node when found on PATH.
 

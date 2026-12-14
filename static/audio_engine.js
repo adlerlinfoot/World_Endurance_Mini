@@ -18,14 +18,11 @@
     "Mercedes-AMG": "mercedes_gt3", Lamborghini: "lamborghini_gt3",
   };
   const HYBRIDS = new Set(["Toyota", "BMW", "Ferrari", "Cadillac", "Alpine", "Peugeot", "Genesis"]);
-  const TIMBRES = {
-    toyota_v6: [110, 0.67], bmw_v8: [131, 0.62], ferrari_v6: [123, 0.78],
-    cadillac_v8: [100, 0.48], alpine_v6: [115, 0.73], peugeot_v6: [104, 0.64],
-    aston_v12: [166, 0.82], generic_gt3: [96, 0.59], porsche_v8: [126, 0.57], genesis_v8: [120, 0.63],
-    porsche_gt3: [134, 0.74, 3], ferrari_gt3: [120, 0.68, 3], ford_gt3: [112, 0.56],
-    corvette_gt3: [126, 0.68], lexus_gt3: [112, 0.59], aston_gt3: [104, 0.55],
-    mclaren_gt3: [121, 0.58], bmw_gt3: [112, 0.54, 3], mercedes_gt3: [104, 0.51],
-    lamborghini_gt3: [140, 0.76, 5],
+  const FLYBY_TONES = {
+    toyota_v6: 110, bmw_v8: 131, ferrari_v6: 123, cadillac_v8: 100, alpine_v6: 115,
+    peugeot_v6: 104, aston_v12: 166, generic_gt3: 96, porsche_v8: 126, genesis_v8: 120,
+    porsche_gt3: 134, ferrari_gt3: 120, ford_gt3: 112, corvette_gt3: 126, lexus_gt3: 112,
+    aston_gt3: 104, mclaren_gt3: 121, bmw_gt3: 112, mercedes_gt3: 104, lamborghini_gt3: 140,
   };
   const clamp = (value, low, high) => Math.max(low, Math.min(value, high));
   const target = (param, value, time, ease = 0.08) => param.setTargetAtTime(value, time, ease);
@@ -117,33 +114,24 @@
     return loop;
   }
 
-  function synthesize(ctx, key, state, loop) {
+  function synthesizeEffect(ctx, key, state) {
     const hz = 22050;
-    const ev = state === "ev_whine", limiter = state === "pit_limiter";
+    const ev = state === "ev_whine";
     const flyby = state === "ext_flyby", bump = state === "ice_bump_start", grind = state === "gear_grind_fault";
-    const duration = loop ? 1 : flyby ? 1.2 : 0.55;
+    const duration = ev ? 1 : flyby ? 1.2 : 0.55;
     const buffer = ctx.createBuffer(1, Math.round(hz * duration), hz);
     const samples = buffer.getChannelData(0);
-    const [frequency, tone, firingsPerRev] = TIMBRES[key] || TIMBRES.bmw_v8;
-    const off = state === "int_off_throttle";
-    const road = state === "cabin_road";
-    const firingOrder = firingsPerRev ?? (key === "aston_v12" ? 6 : key.endsWith("v6") ? 3 : 4);
+    const frequency = FLYBY_TONES[key] ?? FLYBY_TONES.bmw_v8;
     const tau = 2 * Math.PI, sin = Math.sin;
     let seed = 1979, lowNoise = 0;
     for (let i = 0; i < samples.length; i++) {
       const t = i / hz, u = t / duration;
-      const phase = tau * (ev ? 680 : limiter ? 105 : frequency) * t;
       let sample;
-      if (road) {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        const noise = seed / 2147483648 - 1;
-        lowNoise = 0.88 * lowNoise + 0.12 * noise;
-        sample = 0.78 * lowNoise + 0.17 * noise;
-        sample *= Math.min(1, 100 * u, 100 * (1 - u));
-      } else if (ev) {
+      if (ev) {
+        const phase = tau * 680 * t;
         sample = 0.22 * sin(phase) + 0.07 * sin(1.5 * phase) + 0.04 * sin(2 * phase);
         sample *= 0.92 + 0.08 * sin(tau * 6 * t);
-      } else if (!loop) {
+      } else {
         seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
         lowNoise = 0.75 * lowNoise + 0.25 * (seed / 2147483648 - 1);
         const envelope = flyby ? Math.exp(-((u - 0.44) ** 2) / 0.018) : Math.exp(-2.5 * u);
@@ -151,17 +139,8 @@
         sample = flyby ? 0.38 * sin(chirp) + 0.17 * sin(chirp * 2) + 0.12 * lowNoise
           : bump ? 0.42 * sin(chirp) + 0.24 * lowNoise + 0.12 * sin(chirp * 3)
             : grind ? 0.42 * lowNoise * (0.55 + 0.45 * sin(tau * 39 * t)) + 0.14 * sin(chirp * 2.7)
-              : 0.22 * sin(phase);
+              : 0;
         sample *= envelope * Math.min(1, 30 * u, 35 * (1 - u));
-      } else {
-        const pulse = 0.7 + 0.3 * sin(phase);
-        const texture = sin(tau * 29 * t) * sin(tau * 181 * t);
-        const combustion = firingOrder * phase + 0.13 * sin(phase);
-        sample = 0.15 * sin(phase) + 0.10 * sin(2 * phase) + 0.22 * sin(combustion)
-          + 0.12 * tone * sin(2 * combustion) + 0.06 * tone * sin(3 * combustion)
-          + (off ? 0.10 : 0.035) * texture * pulse;
-        if (off) sample *= 0.78 + 0.06 * sin(tau * 16 * t);
-        if (limiter) sample *= 0.40 + 0.60 * (0.5 + 0.5 * sin(tau * 18 * t)) ** 3;
       }
       samples[i] = sample;
     }
@@ -177,9 +156,9 @@
       this.manifest = fetch("/static/audio/manifest.json").then(r => r.ok ? r.json() : {}).catch(() => ({}));
     }
 
-    fallback(key, state, loop) {
-      const signature = key + ":" + state + ":" + loop;
-      if (!this.fallbacks.has(signature)) this.fallbacks.set(signature, synthesize(this.ctx, key, state, loop));
+    fallback(key, state) {
+      const signature = key + ":" + state;
+      if (!this.fallbacks.has(signature)) this.fallbacks.set(signature, synthesizeEffect(this.ctx, key, state));
       return this.fallbacks.get(signature);
     }
 
@@ -218,11 +197,10 @@
 
     event(key, state, id) {
       this.request(key, state, id);
-      return this.ready.get(key + ":" + state + ":" + id) || this.fallback(key, state, false);
+      return this.ready.get(key + ":" + state + ":" + id) || this.fallback(key, state);
     }
   }
 
-  // The cockpit recording rides over a separate continuous combustion bed.
   class AudioLoop {
     constructor(samples, key, state, id, bus) {
       this.ctx = samples.ctx;
@@ -231,17 +209,20 @@
       this.cockpit = state === "int_on_throttle";
       this.parts = new Set();
       this.closed = false;
-      if (!this.cockpit) this.swap(samples.fallback(key, state, true), false);
-      // The combustion bed has no baked-in lift or downshift and stays audible under braking.
-      if (state === "int_off_throttle" || state === "cabin_road") return;
-      samples.request(key, state, id).then(buffer => {
+      if (state === "ev_whine") this.swap(samples.fallback(key, state), false);
+      const recording = samples.request(key, state, id);
+      // A nearby car can still use its onboard recording if no exterior clip is available.
+      const playable = state === "ext_chase"
+        ? recording.then(buffer => buffer || samples.request(key, "int_on_throttle", id))
+        : recording;
+      playable.then(buffer => {
         if (buffer && !this.closed) this.swap(buffer, true);
       });
     }
 
     swap(buffer, blend) {
       const now = this.ctx.currentTime;
-      if (!this.cockpit || !blend) for (const part of this.parts) this.stopPart(part, now, 0.2);
+      for (const part of this.parts) this.stopPart(part, now, 0.2);
       const source = this.ctx.createBufferSource(), gain = this.ctx.createGain();
       source.buffer = buffer;
       source.loop = true;
@@ -255,7 +236,7 @@
         for (const value of channel) energy += value ** 2;
         trim = clamp(0.21 / Math.max(0.01, Math.sqrt(energy / channel.length)), 0.45, 1.8);
       }
-      const part = { source, gain, recording: blend, trim, stopping: false };
+      const part = { source, gain, recording: blend, stopping: false };
       this.parts.add(part);
       source.onended = () => {
         source.disconnect();
@@ -263,7 +244,7 @@
         this.parts.delete(part);
       };
       source.start(now);
-      if (blend && !this.cockpit) target(gain.gain, 1, now, 0.035);
+      if (blend) target(gain.gain, trim, now, 0.045);
     }
 
     stopPart(part, now, fade) {
@@ -273,13 +254,10 @@
       part.source.stop(now + fade);
     }
 
-    pitch(rate, now, recordingMix = 1) {
-      this.rate = rate;
-      const blend = this.cockpit && [...this.parts].some(part => part.recording) ? recordingMix : 0;
+    pitch(rate, now) {
+      this.rate = this.cockpit ? clamp(1 + (rate - 1) * 0.8, 0.42, 1.28) : rate;
       for (const part of this.parts) {
-        const partRate = this.cockpit && part.recording ? clamp(1 + (rate - 1) * 0.7, 0.68, 1.22) : rate;
-        target(part.source.playbackRate, partRate, now, this.cockpit ? 0.10 : 0.065);
-        if (this.cockpit) target(part.gain.gain, part.recording ? blend * part.trim : 1 - blend, now, 0.105);
+        target(part.source.playbackRate, this.rate, now, this.cockpit ? 0.10 : 0.065);
       }
     }
 
@@ -396,25 +374,17 @@
       if (!this.onboard) return;
       const voice = this.onboard;
       target(voice.presence.gain, 0, now, 0.035);
-      target(voice.whine.gain, 0, now, 0.035);
-      target(voice.road.gain.gain, 0, now, 0.035);
-      voice.road.loop.stop(now);
-      voice.transmission.stop(now + 0.18);
       for (const { loop } of Object.values(voice.channels)) loop.stop(now);
       setTimeout(() => {
         voice.presence.disconnect();
         voice.cut.disconnect();
         voice.cabin.disconnect();
-        voice.whine.disconnect();
-        voice.road.gain.disconnect();
-        voice.transmission.disconnect();
       }, 240);
       this.onboard = null;
     }
 
     releaseSlot(slot, now) {
       if (!slot.carId) return;
-      slot.chase.loop.stop(now);
       slot.engine.loop.stop(now);
       target(slot.gain.gain, 0, now, 0.035);
       const retiredGain = slot.gain;
@@ -450,13 +420,7 @@
       presence.gain.value = 0;
       presence.connect(cut).connect(chassis).connect(cabin).connect(this.master);
 
-      const transmission = this.ctx.createOscillator(), whine = this.ctx.createGain();
-      transmission.type = "triangle";
-      whine.gain.value = 0;
-      transmission.connect(whine).connect(cabin);
-      transmission.start(now);
-      const road = this.channel(cabin, profile(car), "cabin_road", car.id);
-      const voice = { id: car.id, presence, cut, cabin, transmission, whine, road, channels: {},
+      const voice = { id: car.id, presence, cut, cabin, channels: {},
         lastCut: -Infinity, load: null, mixedAt: now };
       this.onboard = voice;
       return voice;
@@ -472,17 +436,11 @@
       voice.load = voice.load === null ? load : voice.load + (load - voice.load) * (1 - Math.exp(-dt / 0.15));
       const demand = voice.load;
       const roadSpeed = clamp(car.v / 85, 0, 1);
-      const revWeight = clamp((drive.rpm - 3600) / 2600, 0, 1);
-      const recorded = 0.48 * revWeight ** 2 * (3 - 2 * revWeight);
-      target(voice.cabin.frequency, 1250 + 1650 * roadSpeed + 650 * demand, now, 0.11);
-      target(voice.transmission.frequency, 175 + car.v * (7.5 + 0.38 * drive.gear), now, 0.075);
-      target(voice.whine.gain, !paused && state === "drive" ? roadSpeed * (0.009 + 0.009 * demand) : 0, now);
-      target(voice.road.gain.gain, paused ? 0 : 0.18 * roadSpeed ** 1.25, now, 0.11);
-      voice.road.loop.pitch(0.7 + 0.6 * roadSpeed, now);
+      target(voice.cabin.frequency, 950 + 1450 * roadSpeed + 1050 * demand, now, 0.11);
+      // Keep the same recorded engine running when throttle drops to zero.
       const channels = {
-        int_on_throttle: state === "drive" ? 0.60 * demand : 0,
-        int_off_throttle: state === "drive" ? 0.85 + 0.12 * demand : state === "pit_limiter" ? 0.35 : 0,
-        pit_limiter: state === "pit_limiter" ? (car.v < 0.3 ? 0.26 : 0.72) : 0,
+        int_on_throttle: state === "drive" ? 0.64 + 0.36 * demand : state === "pit_limiter" ? 0.45 : 0,
+        pit_limiter: state === "pit_limiter" ? (car.v < 0.3 ? 0.18 : 0.48) : 0,
         ev_whine: state === "ev_whine" ? 0.8 : 0,
       };
       for (const [name, weight] of Object.entries(channels)) {
@@ -497,7 +455,7 @@
         const rate = name === "ev_whine" ? 0.50 + 0.88 * clamp(car.v * 3.6 / 65, 0, 1)
           : name === "pit_limiter" ? 0.42 + 0.60 * clamp(car.v * 3.6 / 60, 0, 1)
             : drive.rpm / 7100;
-        channel.loop.pitch(rate, now, recorded);
+        channel.loop.pitch(rate, now);
       }
       target(voice.presence.gain, paused ? 0 : 0.72, now, 0.065);
       if (state === "drive" && drive.upshift && !drive.bump && now - voice.lastCut > 0.22) {
@@ -534,9 +492,8 @@
       filter.Q.value = 0.4;
       filter.connect(stereo).connect(gain).connect(this.exterior);
       const key = profile(car);
-      const chase = this.channel(filter, key, "ext_chase", car.id);
-      const engine = this.channel(filter, key, "int_off_throttle", car.id);
-      Object.assign(slot, { carId: car.id, filter, stereo, gain, absentSince: null, chase, engine });
+      const engine = this.channel(filter, key, "ext_chase", car.id);
+      Object.assign(slot, { carId: car.id, filter, stereo, gain, absentSince: null, engine });
       this.samples.request(profile(car), "ext_flyby", car.id);
     }
 
@@ -565,9 +522,7 @@
           target(slot.stereo.pan, pan, now);
           target(slot.filter.frequency, ds > 0 ? 2200 : 6500, now);
           const demand = engineLoad(car), pitch = drive.rpm / 7100 * doppler;
-          target(slot.chase.gain.gain, ice ? 0.25 + 0.40 * demand : 0, now);
-          target(slot.engine.gain.gain, ice ? 0.34 + 0.21 * (1 - demand) : 0, now);
-          slot.chase.loop.pitch(pitch, now);
+          target(slot.engine.gain.gain, ice ? 0.55 + 0.35 * demand : 0, now);
           slot.engine.loop.pitch(pitch, now);
         }
         const previous = this.passes.get(car.id);
@@ -582,7 +537,7 @@
       for (const id of this.passes.keys()) {
         if (!byId.has(id)) this.passes.delete(id);
       }
-      return this.slots.filter(slot => byId.has(slot.carId)).length;
+      return this.slots.filter(slot => byId.has(slot.carId) && slot.engine.loop.parts.size).length;
     }
 
     update(cars, leader, track, state) {
