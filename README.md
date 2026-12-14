@@ -31,11 +31,23 @@ for gt3 in (0, 20):
     print(gt3, snapshot["gap_std"], snapshot["p1_p2_gap"], snapshot["avg_hy_lap"])
 ```
 
-Physics advances in fixed 0.05 s ticks independently of the 30 Hz WebSocket stream. Hypercars use 4.2 m/s² base acceleration and 12.0 m/s² base braking. LMGT3s use 3.0 m/s² and 8.25 m/s². At high speeds the braking horizon extends to the car's stopping distance when that exceeds 260 m.
+Physics advances in fixed 0.05 s ticks independently of the 30 Hz WebSocket stream. Hypercars use 10.5 m/s² base acceleration, 28.0 m/s² base braking and 27.5 m/s² base lateral grip. LMGT3s use 7.2 m/s², 19.5 m/s² and 19.0 m/s², respectively. The nominal lookahead is 175 m. Braking uses the distance needed to reach the upcoming corner target at 92% of effective braking capacity.
 
-The strip shows seven racing lanes and two runoff lanes. An adjacent lane change takes 0.70 simulated seconds, and a four-lane crossing takes 1.45 seconds. Each car has a 3.6 × 1.5 m footprint and maintains 7 m of headway in every lane it reserves, including across start/finish. Hover over or select a car to see its footprint and reserved clearance in both views. Traction loss immediately scrubs speed and counts an overshoot. The outward move takes 0.50 seconds and also requires enough space.
+The strip shows seven racing lanes and two runoff lanes. An adjacent lane change takes 0.70 simulated seconds, and a four-lane crossing takes 1.45 seconds. Each car has a 3.6 × 1.5 m footprint and maintains 7 m of headway in every lane it reserves, including across start/finish. Hover over or select a car to see its footprint and reserved clearance in both views. A planned clean-air racing-line move uses its planned radius and allows 0.35 s to settle at the phase boundary. A pass or an externally forced speed that exceeds available grip triggers an immediate 18% speed scrub and a 0.50 s outward move when the lane is clear.
 
 Run the headless regression suite with `python -m unittest -v`.
+
+## Pace calibration
+
+The AI targets 85.5% of the grip-limited corner speed for Hypercar and 94% for LMGT3. In the Porsche Curves those targets are 95.8% and 93.7%, yielding about 265 km/h and 216 km/h. These margins tune race pace while the class grip values govern actual traction. Seed 42 gives the following start/finish times.
+
+| Headless grid | First lap | Second lap | Traction overshoots |
+| --- | ---: | ---: | ---: |
+| `Simulation(1, 0, seed=42)` | 3:27.833 | 3:26.920 | 0 |
+| `Simulation(0, 1, seed=42)` | 3:58.546 | 3:57.490 | 0 |
+| `Simulation(12, 0, seed=42)` | 3:27.833–3:34.527 | 3:26.920–3:28.871 | 0 |
+
+The solo runs isolate clean air. In a full Hypercar grid, launch traffic spreads out the first laps. [FIA WEC 2025 Le Mans race classification](https://www.fiawec.com/en/race/summary/4933)
 
 The dashboard displays the OpenStreetMap 24-hour race route rotated 285° clockwise from north-up. The projected centerline preserves the circuit's proportions and key turns. Each modeled segment maps to its landmarks along the centerline by arc length. The route data are © OpenStreetMap contributors, licensed under the ODbL. [OpenStreetMap route](https://www.openstreetmap.org/relation/2126739) · [OpenStreetMap copyright and licence](https://www.openstreetmap.org/copyright) · [Official Le Mans circuit plan](https://assets.lemans.org/explorer/pdf/courses/2026/24-heures-du-mans/regulations/2026-24-hours-du-mans-supplementary-regulations.pdf#page=183)
 

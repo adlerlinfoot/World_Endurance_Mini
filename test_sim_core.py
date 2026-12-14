@@ -5,8 +5,9 @@ import unittest
 import numpy as np
 
 from sim_core import (
-    CAR_LENGTH, CAR_WIDTH, CLASSES, DT, LANE_CHANGE_TIME, LANE_LIMIT, MIN_HEADWAY,
-    TRACK_LENGTH, Simulation, braking_target, lane_mask,
+    BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, DT, LANE_CHANGE_TIME,
+    LANE_LIMIT, LINE_TRANSITION_GRACE, LOOKAHEAD, MIN_HEADWAY, TRACK_LENGTH,
+    TRACTION_SCRUB, Simulation, braking_target, lane_mask, mass_scalar,
 )
 
 
@@ -79,11 +80,52 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(lane_mask(0, 0) & lane_mask(1, 1), 0)
         self.assertEqual(lane_mask(0.1, 0.1), lane_mask(0, 1))
 
-    def test_halved_braking_can_see_past_nominal_lookahead(self):
-        self.assertEqual((CLASSES["HY"].acceleration, CLASSES["HY"].braking), (4.2, 12))
-        self.assertEqual((CLASSES["GT3"].acceleration, CLASSES["GT3"].braking), (3, 8.25))
-        cap = braking_target(np.array([8060.0]), np.array([95.0]), np.array([23.5]), np.array([12.0]))
-        self.assertLess(cap[0], 95)
+    def test_braking_uses_exact_corner_distance_and_efficiency(self):
+        self.assertEqual(LOOKAHEAD, 175)
+        self.assertEqual((CLASSES["HY"].acceleration, CLASSES["HY"].braking), (10.5, 28))
+        self.assertEqual((CLASSES["GT3"].acceleration, CLASSES["GT3"].braking), (7.2, 19.5))
+        y = np.array([8160.0, 8168.0, 8210.0])
+        speed = np.array([95.0, 105.0, 95.0])
+        cap = braking_target(y, speed, np.full(3, 27.5), np.full(3, 28.0))
+        self.assertTrue(np.isinf(cap[0]))
+        expected = np.sqrt(27.5 * 62 + 2 * BRAKING_EFFICIENCY * 28 * (8350 - y[1:] - speed[1:] * DT))
+        np.testing.assert_allclose(cap[1:], expected)
+
+    def test_clean_air_race_pace_for_both_classes(self):
+        for counts, low, high, porsche_kph in (((1, 0), 206, 209, 265), ((0, 1), 236, 240, 215)):
+            with self.subTest(grid=counts):
+                sim = Simulation(*counts, seed=42)
+                lap_times = []
+                peak_porsche = 0.0
+                for _ in range(round(2 * high / DT)):
+                    sim.step()
+                    if 12200 < sim.progress[0] % TRACK_LENGTH < 13100:
+                        peak_porsche = max(peak_porsche, sim.speed[0] * 3.6)
+                    if sim.laps[0] > len(lap_times):
+                        lap_times.append(sim.last_lap[0])
+                self.assertEqual(len(lap_times), 2)
+                self.assertTrue(all(low <= lap <= high for lap in lap_times), lap_times)
+                self.assertAlmostEqual(peak_porsche, porsche_kph, delta=2)
+                self.assertEqual(sim.overshoots, 0)
+
+    def test_hypercar_control_grid_keeps_pace_after_rolling_start(self):
+        sim = Simulation(12, 0, seed=42).step(round(450 / DT))
+        self.assertTrue(np.all(sim.laps == 2))
+        self.assertTrue(np.all((sim.last_lap >= 206) & (sim.last_lap <= 209)), sim.last_lap)
+        self.assertEqual(sim.overshoots, 0)
+
+    def test_clean_apex_transition_keeps_grip_at_race_pace(self):
+        sim = Simulation(1, 0)
+        sim.progress[0] = 12445
+        sim.speed[0] = sim.integrated_speed[0] = 73
+        sim.step()
+        self.assertEqual(sim.lane_target[0], 2)
+        self.assertEqual(sim.lane_transition_timer[0] - sim.lane_ticks[0], round(LINE_TRANSITION_GRACE / DT))
+        for _ in range(35):
+            sim.step()
+            self.assertGreater(sim.speed[0], 72)
+        self.assertEqual(sim.lane[0], 2)
+        self.assertEqual(sim.overshoots, 0)
 
     def test_gt3_injection_preserves_hypercar_state(self):
         sim = Simulation(12, 0).step(900)
@@ -106,16 +148,26 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(one.snapshot(), two.snapshot())
 
     def test_over_limit_in_porsche_curves_scrubs_and_pushes_outward(self):
-        sim = Simulation(2, 0)
+        sim = Simulation(1, 0)
         sim.progress[0] = 12200
-        sim.speed[0] = 75
+        sim.speed[0] = 90
+        braking = sim.parameters[0, 2] * mass_scalar(sim.progress[0] - sim.start[0])
         sim.step()
         self.assertEqual(sim.lane[0], -2)
         self.assertEqual(sim.lane_target[0], -3)
         self.assertLess(sim.lateral[0], -2)
         self.assertEqual(sim.warnings[0], 1)
         self.assertEqual(sim.overshoots, 1)
-        self.assertLess(sim.speed[0], 60)
+        self.assertAlmostEqual(sim.speed[0], (90 - braking * DT) * TRACTION_SCRUB)
+
+    def test_an_overcommitted_pass_can_still_trigger_traction_loss(self):
+        sim = Simulation(1, 0)
+        sim.progress[0] = 8351
+        sim.speed[0] = sim.integrated_speed[0] = 65
+        sim._begin_lane_change(0, -1, sim._lane_masks(), passing=True)
+        sim.step()
+        self.assertEqual(sim.warnings[0], 1)
+        self.assertEqual(sim.lane_target[0], -3)
 
 
 if __name__ == "__main__":
