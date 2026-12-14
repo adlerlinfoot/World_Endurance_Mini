@@ -13,7 +13,7 @@ uvicorn server:app --reload
 
 Open http://127.0.0.1:8000. The dashboard uses Canvas and the same-origin `/ws` connection. All tabs share one running simulation.
 
-The race opens in a double-file rolling formation at start/finish. Pole is on the line, with the other Hypercars and then the LMGT3s behind. Press **Start** to release the grid. Cars hold their lanes through the first 85 m past the line. Changing LMGT3 count on the grid changes its rear rows. In a full rolling start, the Hypercars need time to catch the back of the LMGT3 field. To see the effect sooner, start with **LMGT3 traffic** at `0`, then raise it to `20` during the run to place traffic ahead. Changing Hypercar count or pressing **Reset** stages a fresh grid at the selected simulation speed. Choose **600 m detail** to see both sides of the start/finish line. Click the strip to recenter that view or use the arrow keys to pan. Hover over a car to see its speed, lane and exact position.
+The race opens in a double-file rolling formation at start/finish. Pole is on the line, with the other Hypercars and then the LMGT3s behind. Press **Start** to release the grid. Cars hold their lateral position through the first 85 m past the line. Changing LMGT3 count on the grid changes its rear rows. In a full rolling start, the Hypercars need time to catch the back of the LMGT3 field. To see the effect sooner, start with **LMGT3 traffic** at `0`, then raise it to `20` during the run to place traffic ahead. Changing Hypercar count or pressing **Reset** stages a fresh grid at the selected simulation speed. Choose **600 m detail** to see both sides of the start/finish line. Click the strip to recenter that view or use the arrow keys to pan. Hover over a car to see its speed and exact longitudinal and lateral position.
 
 The gap chart shows the last 90 simulation seconds. Gap spread is the population standard deviation of the gaps between consecutive Hypercars in race order. P1–P2 is the longitudinal distance between the first two Hypercars. Both values are in metres and use unwrapped race progress. Average lap time covers complete Hypercar laps from one start/finish crossing to the next.
 
@@ -33,7 +33,9 @@ for gt3 in (0, 20):
 
 Physics advances in fixed 0.05 s ticks independently of the 30 Hz WebSocket stream. Hypercars use 10.5 m/s² base acceleration, 28.0 m/s² base braking and 27.5 m/s² base lateral grip. LMGT3s use 7.2 m/s², 19.5 m/s² and 19.0 m/s², respectively. The nominal lookahead is 175 m. Braking uses the distance needed to reach the upcoming corner target at 92% of effective braking capacity.
 
-The strip shows seven racing lanes and two runoff lanes. An adjacent lane change takes 0.70 simulated seconds, and a four-lane crossing takes 1.45 seconds. Each car has a 3.6 × 1.5 m footprint and maintains 7 m of headway in every lane it reserves, including across start/finish. Hover over or select a car to see its footprint and reserved clearance in both views. A planned clean-air racing-line move uses its planned radius and allows 0.35 s to settle at the phase boundary. A pass or an externally forced speed that exceeds available grip triggers an immediate 18% speed scrub and a 0.50 s outward move when the lane is clear.
+The strip shows five lateral guides from −2 to +2. The asphalt extends from −1.15 to +1.15 and the rest is runoff. Cars steer continuously at up to 2.2 lateral units per simulated second. The corner racing line follows a cosine from entry through apex to exit. The car's deviation from that line changes its effective radius, and both dashboard views draw the lateral position from the physics snapshot.
+
+Each car has a 3.6 × 1.5 m footprint. Cars whose centers are less than 0.72 lateral units apart keep at least 7 m of longitudinal headway, including during steering and across start/finish. A slower lead car within 28 m can trigger a pass on a straight. The car checks offsets −1, −0.5, 0, +0.5 and +1 for traffic within 10 m behind or 22 m ahead and less than 0.75 lateral units from that offset. Hover over or select a car to see its footprint and headway in both views. A late pass or externally forced speed that exceeds available grip triggers an immediate 18% speed scrub and a rate-limited outward move, subject to clearance.
 
 Run the headless regression suite with `python -m unittest -v`.
 
@@ -44,8 +46,8 @@ The AI targets 85.5% of the grip-limited corner speed for Hypercar and 94% for L
 | Headless grid | First lap | Second lap | Traction overshoots |
 | --- | ---: | ---: | ---: |
 | `Simulation(1, 0, seed=42)` | 3:27.833 | 3:26.920 | 0 |
-| `Simulation(0, 1, seed=42)` | 3:58.546 | 3:57.490 | 0 |
-| `Simulation(12, 0, seed=42)` | 3:27.833–3:34.527 | 3:26.920–3:28.871 | 0 |
+| `Simulation(0, 1, seed=42)` | 3:58.546 | 3:57.489 | 0 |
+| `Simulation(12, 0, seed=42)` | 3:27.833–3:31.657 | 3:26.920–3:28.477 | 0 |
 
 The solo runs isolate clean air. In a full Hypercar grid, launch traffic spreads out the first laps. [FIA WEC 2025 Le Mans race classification](https://www.fiawec.com/en/race/summary/4933)
 

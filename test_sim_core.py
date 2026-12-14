@@ -5,21 +5,18 @@ import unittest
 import numpy as np
 
 from sim_core import (
-    BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, DT, LANE_CHANGE_TIME,
-    LANE_LIMIT, LINE_TRANSITION_GRACE, LOOKAHEAD, MIN_HEADWAY, TRACK_LENGTH,
-    TRACTION_SCRUB, Simulation, braking_target, lane_mask, mass_scalar,
+    BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, DT, LANE_LIMIT, LOOKAHEAD,
+    MAX_LAT_RATE, MIN_HEADWAY, TRACK_LENGTH, TRACTION_SCRUB, Simulation,
+    apex_scalar, braking_target, lateral_overlap, mass_scalar, sector_at,
 )
 
 
 class SimulationTests(unittest.TestCase):
     def assert_headway(self, sim):
-        reserved = sim._lane_masks()
-        for lane in range(2 * LANE_LIMIT + 1):
-            positions = np.sort(sim.progress[(reserved & (1 << lane)) != 0] % TRACK_LENGTH)
-            if len(positions) < 2:
-                continue
-            gaps = np.diff(positions, append=positions[0] + TRACK_LENGTH)
-            self.assertGreaterEqual(float(gaps.min()), MIN_HEADWAY - 1e-9)
+        y = sim.progress % TRACK_LENGTH
+        gaps = (y[:, None] - y[None, :]) % TRACK_LENGTH
+        np.fill_diagonal(gaps, np.inf)
+        self.assertFalse(np.any(lateral_overlap(sim.x) & (gaps < MIN_HEADWAY - 1e-9)))
 
     def test_maximum_grid_keeps_headway_through_start_finish(self):
         sim = Simulation(24, 30)
@@ -37,10 +34,9 @@ class SimulationTests(unittest.TestCase):
         hypercar_progress = sim.progress.copy()
         sim.set_gt3_count(30)
         np.testing.assert_array_equal(sim.progress[:23], hypercar_progress)
-        for positions, lanes in ((sim.progress[:23], sim.lane[:23]),
-                                 (sim.progress[23:], sim.lane[23:])):
-            np.testing.assert_array_equal(lanes[::2], -2)
-            np.testing.assert_array_equal(lanes[1::2], 2)
+        for positions, x in ((sim.progress[:23], sim.x[:23]), (sim.progress[23:], sim.x[23:])):
+            np.testing.assert_array_equal(x[::2], -1.0)
+            np.testing.assert_array_equal(x[1::2], 1.0)
             self.assertTrue(np.all(np.diff(positions[::2]) == np.diff(positions[::2])[0]))
         self.assertEqual(sim.progress[0], 0)
         self.assertTrue(np.all((sim.progress > -426) & (sim.progress <= 0)))
@@ -48,37 +44,63 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(len(set(sim.speed)), 1)
         self.assert_headway(sim)
         positions = sim.progress.copy()
-        lanes = sim.lane.copy()
+        x = sim.x.copy()
         sim.step(30)
-        np.testing.assert_array_equal(sim.lateral, lanes)
+        np.testing.assert_array_equal(sim.x, x)
         self.assertEqual(sim.timed_from[0], 0)
         self.assertGreater(sim.timed_from[1], 0)
         sim.step(200).reset()
         np.testing.assert_array_equal(sim.progress, positions)
 
-    def test_lane_change_takes_time_and_reserves_both_lanes(self):
+    def test_steering_takes_fractional_steps_at_the_rate_limit(self):
         sim = Simulation(2, 0)
         sim.progress[:] = [500, 100]
-        sim.lane[:] = sim.lateral[:] = sim.lane_from[:] = sim.lane_target[:] = [-1, 1]
+        sim.x[:] = [-1, 1]
         sim.step()
-        self.assertEqual(sim.lane[0], -1)
-        self.assertGreater(sim.lateral[0], -1)
-        self.assertLess(sim.lateral[0], -0.95)
-        self.assertEqual(sim._lane_masks()[0], lane_mask(-1, 0))
-        sim.step(round(LANE_CHANGE_TIME / DT) - 2)
-        self.assertLess(sim.lateral[0], 0)
-        sim.step()
-        self.assertEqual(sim.lateral[0], 0)
-        self.assertEqual(sim._lane_masks()[0], lane_mask(0, 0))
+        np.testing.assert_allclose(sim.x, [-1 + MAX_LAT_RATE * DT, 1 - MAX_LAT_RATE * DT])
+        self.assertIsInstance(sim.snapshot()["cars"][0]["x"], float)
+        sim.step(9)
+        np.testing.assert_array_equal(sim.x, [0.0, 0.0])
 
-    def test_collision_footprint_uses_all_nine_lanes(self):
+    def test_lateral_boxes_use_the_continuous_overlap_threshold(self):
         self.assertAlmostEqual(CAR_LENGTH, 3.6)
         self.assertEqual(CAR_WIDTH, 1.5)
-        self.assertEqual(lane_mask(-4, 4), 0b111111111)
-        self.assertEqual(lane_mask(-3, -3), 0b000000010)
-        self.assertEqual(lane_mask(3, 3), 0b010000000)
-        self.assertEqual(lane_mask(0, 0) & lane_mask(1, 1), 0)
-        self.assertEqual(lane_mask(0.1, 0.1), lane_mask(0, 1))
+        self.assertEqual(LANE_LIMIT, 2.0)
+        np.testing.assert_array_equal(lateral_overlap(np.array([0.0, 0.719, 0.72, 1.0]))[0],
+                                      [True, True, False, False])
+
+    def test_headway_vetoes_a_lateral_merge_across_start_finish(self):
+        sim = Simulation(2, 0)
+        sim.x[:] = [-0.5, 0.5]
+        sim.target_x[:] = [0.5, -0.5]
+        gaps = np.array([[np.inf, 4.0], [TRACK_LENGTH - 4.0, np.inf]])
+        sim.x, _ = sim._steering_step(gaps)
+        np.testing.assert_allclose(sim.x, [-0.39, 0.39])
+        next_x, swept = sim._steering_step(gaps)
+        np.testing.assert_array_equal(next_x, sim.x)
+        self.assertFalse(swept[0, 1])
+
+    def test_straight_pass_avoids_a_neighbor_in_the_rear_clearance_window(self):
+        sim = Simulation(3, 0)
+        sim.progress[:] = [500, 520, 491]
+        sim.x[:] = [0.0, 0.0, -1.0]
+        sim.speed[:] = sim.integrated_speed[:] = [55, 35, 55]
+        sim.step()
+        self.assertEqual(sim.target_x[0], 1.0)
+        self.assertAlmostEqual(sim.x[0], MAX_LAT_RATE * DT)
+        self.assertEqual(sim.pass_leader[0], 1)
+        sim.step(65)
+        self.assertGreater(sim.progress[0], sim.progress[1])
+        self.assert_headway(sim)
+
+    def test_cosine_apex_and_surface_geometry(self):
+        np.testing.assert_allclose(sector_at(np.array([1050, 1200, 1350, 1500]))[1],
+                                   [-1.0, 0.0, 1.0, 0.0], atol=1e-12)
+        self.assertEqual(sector_at(4150)[1], 1.0)
+        np.testing.assert_allclose(
+            apex_scalar(np.array([-1.15, 1.151, 0.5, 1.0]), np.array([1.0, 0.0, 0.0, 0.0]), True),
+            [0.74, 0.52, 0.935, 0.87],
+        )
 
     def test_braking_uses_exact_corner_distance_and_efficiency(self):
         self.assertEqual(LOOKAHEAD, 175)
@@ -117,14 +139,14 @@ class SimulationTests(unittest.TestCase):
     def test_clean_apex_transition_keeps_grip_at_race_pace(self):
         sim = Simulation(1, 0)
         sim.progress[0] = 12445
+        sim.x[0] = sector_at(sim.progress[0])[1]
         sim.speed[0] = sim.integrated_speed[0] = 73
-        sim.step()
-        self.assertEqual(sim.lane_target[0], 2)
-        self.assertEqual(sim.lane_transition_timer[0] - sim.lane_ticks[0], round(LINE_TRANSITION_GRACE / DT))
-        for _ in range(35):
+        for _ in range(165):
+            before = sim.x[0]
             sim.step()
             self.assertGreater(sim.speed[0], 72)
-        self.assertEqual(sim.lane[0], 2)
+            self.assertLessEqual(abs(sim.x[0] - before), MAX_LAT_RATE * DT + 1e-9)
+            self.assertAlmostEqual(sim.x[0], sector_at(sim.progress[0])[1], delta=0.02)
         self.assertEqual(sim.overshoots, 0)
 
     def test_gt3_injection_preserves_hypercar_state(self):
@@ -150,24 +172,25 @@ class SimulationTests(unittest.TestCase):
     def test_over_limit_in_porsche_curves_scrubs_and_pushes_outward(self):
         sim = Simulation(1, 0)
         sim.progress[0] = 12200
+        sim.x[0] = start_x = sector_at(sim.progress[0])[1]
         sim.speed[0] = 90
         braking = sim.parameters[0, 2] * mass_scalar(sim.progress[0] - sim.start[0])
         sim.step()
-        self.assertEqual(sim.lane[0], -2)
-        self.assertEqual(sim.lane_target[0], -3)
-        self.assertLess(sim.lateral[0], -2)
+        self.assertAlmostEqual(sim.x[0], start_x - MAX_LAT_RATE * DT)
+        self.assertAlmostEqual(sim.target_x[0], start_x - 1)
         self.assertEqual(sim.warnings[0], 1)
         self.assertEqual(sim.overshoots, 1)
         self.assertAlmostEqual(sim.speed[0], (90 - braking * DT) * TRACTION_SCRUB)
 
     def test_an_overcommitted_pass_can_still_trigger_traction_loss(self):
-        sim = Simulation(1, 0)
-        sim.progress[0] = 8351
+        sim = Simulation(2, 0)
+        sim.progress[:] = [8351, 8365]
         sim.speed[0] = sim.integrated_speed[0] = 65
-        sim._begin_lane_change(0, -1, sim._lane_masks(), passing=True)
+        sim.x[0] = -0.5
+        sim.pass_leader[0] = 1
         sim.step()
         self.assertEqual(sim.warnings[0], 1)
-        self.assertEqual(sim.lane_target[0], -3)
+        self.assertEqual(sim.target_x[0], -1.5)
 
 
 if __name__ == "__main__":

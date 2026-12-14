@@ -58,7 +58,7 @@
   .map-credit { position: absolute; right: 9px; bottom: 6px; font-size: .65rem; color: var(--muted); }
   canvas { display: block; width: 100%; }
   #map { height: clamp(350px, 34vw, 470px); }
-  #strip { height: 158px; cursor: crosshair; }
+  #strip { height: 113px; cursor: crosshair; }
   #chart { height: 140px; }
   #strip-mode { padding: 4px 6px; color: var(--muted); font-size: .72rem; }
   #view-label { color: var(--muted); font-size: .68rem; }
@@ -162,7 +162,7 @@
           </div>
         </div>
         <div class="canvas-wrap">
-          <canvas id="strip" tabindex="0" aria-label="Nine physical lanes. Click to zoom or use the arrow keys to pan the detail view."></canvas>
+          <canvas id="strip" tabindex="0" aria-label="Five lateral guides with continuous car positions. Click to zoom or use the arrow keys to pan the detail view."></canvas>
           <div class="tooltip" id="strip-tip"></div>
         </div>
         <div class="legend strip-key">
@@ -588,17 +588,15 @@ function carFootprint(car) {
   const halfWidth = track.car_width / (2 * track.lane_width);
   return {
     rear: car.visualY - halfLength, front: car.visualY + halfLength,
-    left: car.visualX - halfWidth, right: car.visualX + halfWidth,
+    left: car.x - halfWidth, right: car.x + halfWidth,
   };
 }
 
 function clearanceBox(car) {
-  let first = track.lane_min, last = track.lane_max;
-  while ((car.reserved_lanes & (1 << (first - track.lane_min))) === 0 && first < car.x) first++;
-  while ((car.reserved_lanes & (1 << (last - track.lane_min))) === 0 && last > car.x) last--;
+  const body = carFootprint(car);
   return {
+    ...body,
     rear: car.visualY - track.headway / 2, front: car.visualY + track.headway / 2,
-    left: first - 0.5, right: last + 0.5,
   };
 }
 
@@ -625,7 +623,7 @@ const ASPHALT_WIDTH = 11.5;
 
 function mapPosition(distance, lane) {
   const [x, y, heading] = pointAt(wrap(distance, track.length));
-  const laneSpacing = ASPHALT_WIDTH / (2 * track.on_track_limit + 1);
+  const laneSpacing = ASPHALT_WIDTH / (2 * track.on_track_limit);
   const offset = lane * laneSpacing;
   return [x - Math.sin(heading) * offset, y + Math.cos(heading) * offset, heading];
 }
@@ -695,10 +693,10 @@ function drawMap(cars) {
   const spriteSize = track.car_scale * Math.min(
     Math.max(0.78, 0.46 / mapScale), 0.25 + (state?.time ?? 0) * 0.35,
   );
-  const laneSpacing = ASPHALT_WIDTH / (2 * track.on_track_limit + 1);
+  const laneSpacing = ASPHALT_WIDTH / (2 * track.on_track_limit);
   const spriteWidth = Math.min(spriteSize, laneSpacing * track.car_width / (track.lane_width * 7.4));
   for (const car of cars) {
-    const [x, y, angle] = mapPosition(car.visualY, car.visualX);
+    const [x, y, angle] = mapPosition(car.visualY, car.x);
     sprite(ctx, car, x, y, angle, spriteSize, spriteWidth);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
   }
@@ -724,12 +722,15 @@ function drawStrip(cars) {
   ctx.font = mono(10);
   ctx.textBaseline = "middle";
   ctx.textAlign = "right";
+  ctx.fillStyle = "#171d26";
+  ctx.fillRect(left, top, right - left, bottom - top);
+  ctx.fillStyle = "#212c39";
+  ctx.fillRect(left, py(-track.on_track_limit), right - left, 2 * track.on_track_limit * laneH);
   for (let lane = track.lane_min; lane <= track.lane_max; lane++) {
-    const y = py(lane) - laneH / 2;
     const offTrack = Math.abs(lane) > track.on_track_limit;
     const name = lane > 0 ? `+${lane}` : String(lane).replace("-", "−");
-    ctx.fillStyle = offTrack ? "#171d26" : "#212c39";
-    ctx.fillRect(left, y, right - left, laneH - 1);
+    ctx.fillStyle = "#95a9c126";
+    ctx.fillRect(left, py(lane), right - left, 1);
     ctx.fillStyle = colors.muted;
     ctx.fillText(offTrack ? `${name} off` : name, left - 8, py(lane));
   }
@@ -756,8 +757,8 @@ function drawStrip(cars) {
   stripHits.length = 0;
   for (const car of cars) {
     // Wakes may straddle start/finish.
-    const yCenter = py(car.visualX);
-    const wakeSpread = (track.wake_lane_range + 0.5) * laneH;
+    const yCenter = py(car.x);
+    const wakeSpread = track.wake_lateral_range * laneH;
     for (const y of [car.visualY, car.visualY + track.length, car.visualY - track.length]) {
       if (y + track.car_length / 2 < start || y - track.wake > end) continue;
       polygon(ctx, [[px(y), yCenter], [px(y - track.wake), yCenter - wakeSpread],
@@ -768,7 +769,7 @@ function drawStrip(cars) {
     const y = detailed ? start + wrap(car.visualY - start, track.length) : car.visualY;
     const footprint = carFootprint(car);
     const halfLength = track.car_length / 2;
-    const x = px(y), yCenter = py(car.visualX);
+    const x = px(y), yCenter = py(car.x);
     for (const lapOffset of [y - car.visualY - track.length, y - car.visualY, y - car.visualY + track.length]) {
       const center = car.visualY + lapOffset;
       if (center + track.headway / 2 < start || center - track.headway / 2 > end) continue;
@@ -882,7 +883,7 @@ for (const [id, hits] of [["map", mapHits], ["strip", stripHits]]) {
     const car = nearest(hits, x, y, 12);
     hoveredCar = car?.id;
     if (car) {
-      tip.textContent = `#${car.number} ${car.model}\n${(car.v * 3.6).toFixed(0)} km/h · Lane ${car.x} · ${car.y.toFixed(1)} m\nOvershoots ${car.track_limits_warnings}`;
+      tip.textContent = `#${car.number} ${car.model}\n${(car.v * 3.6).toFixed(0)} km/h · x ${car.x.toFixed(2)} · ${car.y.toFixed(1)} m\nOvershoots ${car.track_limits_warnings}`;
     } else if (id === "strip" && stripGeometry && x >= stripGeometry.left && x <= stripGeometry.right) {
       const { left, right, start, span } = stripGeometry;
       const distance = wrap(start + (x - left) / (right - left) * span, track.length);
@@ -915,13 +916,9 @@ function interpolatedCars(now) {
   return Array.from(to.cars.values(), car => {
     const old = from.cars.get(car.id) ?? car;
     const offset = wrap(car.y - old.y, track.length);
-    const startLane = old.lateral_x ?? old.x;
-    const endLane = car.lateral_x ?? car.x;
     return {
-      ...car,
-      reserved_lanes: blend < 1 ? old.reserved_lanes : car.reserved_lanes,
+      ...(blend < 1 ? old : car),
       visualY: offset > track.length / 2 ? car.y : wrap(old.y + offset * blend, track.length),
-      visualX: startLane + (endLane - startLane) * blend,
     };
   });
 }

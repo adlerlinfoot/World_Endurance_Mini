@@ -15,12 +15,18 @@ CAR_SCALE = 0.75
 CAR_LENGTH = round(4.8 * CAR_SCALE, 2)
 CAR_WIDTH = 2.0 * CAR_SCALE
 MIN_HEADWAY = 7.0
-LANE_WIDTH = 1.8
-ON_TRACK_LIMIT = 3
-LANE_LIMIT = 4
-WAKE_LANE_RANGE = 2
+LATERAL_OVERLAP = 0.72
+PASS_CLEARANCE = 0.75
+PASS_RANGE = 28.0
+PASS_REAR_CLEARANCE = 10.0
+PASS_FORWARD_CLEARANCE = 22.0
+PASS_OFFSETS = np.array([-1.0, -0.5, 0.0, 0.5, 1.0])
+LANE_WIDTH = CAR_WIDTH / LATERAL_OVERLAP
+ON_TRACK_LIMIT = 1.15
+LANE_LIMIT = 2.0
+MAX_LAT_RATE = 2.2
+WAKE_LATERAL_RANGE = 1.0
 DIRTY_AIR_GRIP = 0.92
-OFF_LINE_SCALAR = 0.76
 LOOKAHEAD = 175.0
 BRAKING_EFFICIENCY = 0.92
 WAKE_LENGTH = 45.0
@@ -28,20 +34,17 @@ GRID_ROW_SPACING = 14.0
 GRID_STAGGER = 3.0
 GRID_SPEED = 18.0
 GRID_LANE_HOLD = 85.0  # metres past start/finish before changing lanes
-LANE_CHANGE_TIME = 0.70
-CROSS_TRACK_TIME = 1.45
-TRACTION_PUSH_TIME = 0.50
-LINE_TRANSITION_GRACE = 0.35
 TRACTION_SCRUB = 0.82
 PORSCHE_START = 12150
 
 
-def lane_mask(source, target):
-    """Bit mask of the lane cells touched by the swept car body."""
-    reach = 0.5 + CAR_WIDTH / (2 * LANE_WIDTH)
-    left = np.maximum(-LANE_LIMIT, np.ceil(np.minimum(source, target) - reach)).astype(int) + LANE_LIMIT
-    right = np.minimum(LANE_LIMIT, np.floor(np.maximum(source, target) + reach)).astype(int) + LANE_LIMIT
-    return (2 << right) - (1 << left)
+def lateral_overlap(x, next_x=None):
+    """Pairs with overlapping bodies now or at any point in a steering step."""
+    start = x[:, None] - x[None, :]
+    if next_x is None:
+        return np.abs(start) < LATERAL_OVERLAP
+    end = next_x[:, None] - next_x[None, :]
+    return (np.minimum(start, end) < LATERAL_OVERLAP) & (np.maximum(start, end) > -LATERAL_OVERLAP)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,15 +53,15 @@ class Segment:
     end: int
     name: str
     radius: float = inf
-    line: tuple[int, int, int] = (0, 0, 0)
+    direction: int = 0
 
     @property
     def kind(self) -> str:
         return "STRAIGHT" if self.radius == inf else "CORNER"
 
 
-RIGHT = (-2, 2, -2)
-LEFT = (2, -2, 2)
+RIGHT = 1
+LEFT = -1
 SEGMENTS = (
     Segment(0, 1050, "Main Pit Straight & Dunlop Approach"),
     Segment(1050, 1650, "Dunlop Chicane & Esses", 155, RIGHT),
@@ -78,7 +81,7 @@ SEGMENTS = (
 ENDS = np.array([segment.end for segment in SEGMENTS])
 STARTS = np.array([segment.start for segment in SEGMENTS])
 RADII = np.array([segment.radius for segment in SEGMENTS])
-LINES = np.array([segment.line for segment in SEGMENTS])
+DIRECTIONS = np.array([segment.direction for segment in SEGMENTS])
 IS_CORNER = np.isfinite(RADII)
 CORNER_STARTS = STARTS[IS_CORNER]
 CORNER_RADII = RADII[IS_CORNER]
@@ -130,21 +133,18 @@ LIVERIES = {
 
 
 def sector_at(y):
-    """Segment index and ideal lane, for scalar or array positions."""
+    """Segment index and continuous ideal lateral position."""
     y = np.asarray(y) % TRACK_LENGTH
     index = np.searchsorted(ENDS, y, side="right")
     fraction = (y - STARTS[index]) / (ENDS[index] - STARTS[index])
-    phase = np.searchsorted([0.33, 0.67], fraction, side="right")
-    return index, LINES[index, phase]
+    return index, -DIRECTIONS[index] * np.cos(2 * np.pi * fraction)
 
 
-def apex_scalar(lane, ideal, is_corner):
-    """The geometric and surface penalty for the selected racing line."""
-    return np.where(
-        is_corner,
-        np.where(np.abs(lane) > ON_TRACK_LIMIT, 0.50, np.where(lane == ideal, 1.0, OFF_LINE_SCALAR)),
-        np.where(np.abs(lane) > ON_TRACK_LIMIT, 0.55, 1.0),
-    )
+def apex_scalar(x, ideal, is_corner):
+    """Effective-radius factor from position on the continuous racing line."""
+    on_track = np.abs(x) <= ON_TRACK_LIMIT
+    corner_line = np.maximum(0.74, 1.0 - 0.13 * np.abs(x - ideal))
+    return np.where(on_track, np.where(is_corner, corner_line, 1.0), 0.52)
 
 
 def tire_scalar(completed_laps):
@@ -155,10 +155,10 @@ def mass_scalar(distance_driven):
     return 0.985 + 0.015 * np.clip(np.asarray(distance_driven) / (14 * TRACK_LENGTH), 0, 1)
 
 
-def air_scalars(gap, same_lane):
+def air_scalars(gap, in_line):
     """Straight tow and corner grip for the closest eligible leader."""
     return (
-        np.where((gap > 8.0) & (gap <= WAKE_LENGTH) & same_lane, 1.04, 1.0),
+        np.where((gap > 8.0) & (gap <= WAKE_LENGTH) & in_line, 1.04, 1.0),
         np.where(gap <= 25.0, DIRTY_AIR_GRIP, 1.0),
     )
 
@@ -212,14 +212,10 @@ class Simulation:
         self.grid_car = np.empty(0, dtype=bool)
         self.timing_line = np.empty(0)
         self.timed_from = np.empty(0)
-        self.lane = np.empty(0, dtype=int)
-        self.lateral = np.empty(0)
-        self.lane_from = np.empty(0)
-        self.lane_target = np.empty(0, dtype=int)
-        self.lane_ticks = np.empty(0, dtype=int)
-        self.lane_duration = np.empty(0, dtype=int)
-        self.lane_transition_timer = np.empty(0, dtype=int)
-        self.passing = np.empty(0, dtype=bool)
+        self.x = np.empty(0)
+        self.target_x = np.empty(0)
+        self.pass_leader = np.empty(0, dtype=int)
+        self.pushing = np.empty(0, dtype=bool)
         self.speed = np.empty(0)
         self.integrated_speed = np.empty(0)
         self.speed_override = np.empty(0, dtype=bool)
@@ -245,9 +241,9 @@ class Simulation:
     def _add_grid_car(self, category, slot, first_row):
         row, side = divmod(slot, 2)
         progress = -(first_row + row) * GRID_ROW_SPACING - side * GRID_STAGGER
-        self._add_car(category, slot, progress, grid_lane=(-2, 2)[side])
+        self._add_car(category, slot, progress, grid_x=(-1.0, 1.0)[side])
 
-    def _add_car(self, category, slot, progress, *, grid_lane=None):
+    def _add_car(self, category, slot, progress, *, grid_x=None):
         roster = LIVERIES[category]
         model, number, color, accent = roster[slot % len(roster)]
         if slot >= len(roster):
@@ -262,28 +258,24 @@ class Simulation:
         self.parameters = np.vstack((self.parameters, params))
         pace = np.where(STARTS == PORSCHE_START, spec.porsche_pace, spec.corner_pace)
         self.pace = np.vstack((self.pace, pace))
-        if grid_lane is None:
-            index, lane = sector_at(progress)
+        if grid_x is None:
+            index, x = sector_at(progress)
             speed = min(61.0, 0.92 * params[0], pace[index] * sqrt(params[3] * RADII[index]))
             speed = min(speed, braking_target(np.array([progress % TRACK_LENGTH]), np.array([speed]),
                                               params[3:4], params[2:3] * 0.985,
                                               pace[IS_CORNER])[0])
         else:
-            lane, speed = grid_lane, GRID_SPEED
+            x, speed = grid_x, GRID_SPEED
         self.progress = np.append(self.progress, progress)
         self.start = np.append(self.start, progress)
-        self.grid_car = np.append(self.grid_car, grid_lane is not None)
-        timing_line = 0.0 if grid_lane is not None else np.ceil(progress / TRACK_LENGTH) * TRACK_LENGTH
+        self.grid_car = np.append(self.grid_car, grid_x is not None)
+        timing_line = 0.0 if grid_x is not None else np.ceil(progress / TRACK_LENGTH) * TRACK_LENGTH
         self.timing_line = np.append(self.timing_line, timing_line)
         self.timed_from = np.append(self.timed_from, self.time if progress == timing_line else np.nan)
-        self.lane = np.append(self.lane, lane)
-        self.lateral = np.append(self.lateral, lane)
-        self.lane_from = np.append(self.lane_from, lane)
-        self.lane_target = np.append(self.lane_target, lane)
-        self.lane_ticks = np.append(self.lane_ticks, 0)
-        self.lane_duration = np.append(self.lane_duration, 0)
-        self.lane_transition_timer = np.append(self.lane_transition_timer, 0)
-        self.passing = np.append(self.passing, False)
+        self.x = np.append(self.x, x)
+        self.target_x = np.append(self.target_x, x)
+        self.pass_leader = np.append(self.pass_leader, -1)
+        self.pushing = np.append(self.pushing, False)
         self.speed = np.append(self.speed, speed)
         self.integrated_speed = np.append(self.integrated_speed, speed)
         self.speed_override = np.append(self.speed_override, False)
@@ -299,11 +291,11 @@ class Simulation:
             end = self.hypercars + count
             self.entries = self.entries[:end]
             for field in ("progress", "start", "grid_car", "timing_line", "timed_from",
-                          "lane", "lateral", "lane_from", "lane_target", "lane_ticks",
-                          "lane_duration", "lane_transition_timer", "passing", "speed",
+                          "x", "target_x", "pass_leader", "pushing", "speed",
                           "integrated_speed", "speed_override", "warnings", "laps",
                           "lap_times", "last_lap", "parameters", "pace"):
                 setattr(self, field, getattr(self, field)[:end])
+            self.pass_leader[self.pass_leader >= end] = -1
         elif not self.steps:
             first_gt3_row = (self.hypercars + 1) // 2
             for slot in range(self.gt3, count):
@@ -323,99 +315,86 @@ class Simulation:
             progress = leader + offset
             progress = anchor - (anchor - progress) % TRACK_LENGTH
             while True:
-                _, lane = sector_at(progress)
+                _, x = sector_at(progress)
                 separation = (self.progress - progress) % TRACK_LENGTH
-                occupied = self._lane_masks() & lane_mask(lane, lane)
-                if not np.any((occupied != 0) & ((separation < 24) | (separation > TRACK_LENGTH - 24))):
+                occupied = np.abs(self.x - x) < PASS_CLEARANCE
+                if not np.any(occupied & ((separation < 24) | (separation > TRACK_LENGTH - 24))):
                     break
                 progress += 27.0
             self._add_car("GT3", slot, progress)
 
     def _wake(self, gaps):
-        offsets = self.lane[None, :] - self.lane[:, None]
-        nearby = np.where((np.abs(offsets) <= WAKE_LANE_RANGE) & (gaps > 0), gaps, inf)
+        offsets = np.abs(self.x[None, :] - self.x[:, None])
+        nearby = np.where((offsets <= WAKE_LATERAL_RANGE) & (gaps > 0), gaps, inf)
         leader = np.argmin(nearby, axis=1)
-        rows = np.arange(len(self.lane))
-        return air_scalars(nearby[rows, leader], offsets[rows, leader] == 0)
+        rows = np.arange(len(self.x))
+        return air_scalars(nearby[rows, leader], offsets[rows, leader] < LATERAL_OVERLAP)
 
-    def _lane_masks(self):
-        return lane_mask(self.lane_from, self.lane_target)
+    def _plan_steering(self, y, segment, gaps, preferred, released):
+        rows = np.arange(len(self.x))
+        next_segment = (segment + 1) % len(SEGMENTS)
+        next_entry = -DIRECTIONS[next_segment]
+        entry_distance = (STARTS[next_segment] - y) % TRACK_LENGTH
+        entry_time = np.abs(self.x - next_entry) / MAX_LAT_RATE + DT
+        lining_up = IS_CORNER[next_segment] & (entry_distance <= self.speed * entry_time)
 
-    def _clear(self, car, lane, gaps, masks, rear, front):
-        row = gaps[car]
-        new_lanes = lane_mask(self.lateral[car], lane) & ~masks[car]
-        overlap = (masks & new_lanes) != 0
-        return not np.any(overlap & ((row <= front) | (row >= TRACK_LENGTH - rear))
-                          & np.isfinite(row))
+        _, next_ideal = sector_at(y + self.speed * DT)
+        racing_target = np.where(lining_up, next_entry, next_ideal)
+        self.pushing &= np.abs(self.target_x - self.x) > 1e-9
+        can_pass = released & ~IS_CORNER[segment] & ~lining_up & ~self.pushing
+        can_pass &= np.abs(self.x) <= ON_TRACK_LIMIT
+        pass_gap = gaps[rows, np.maximum(self.pass_leader, 0)]
+        active_pass = (self.pass_leader >= 0) & (
+            (pass_gap <= 75) | (pass_gap > TRACK_LENGTH - PASS_REAR_CLEARANCE)
+        )
+        late_pass = active_pass & IS_CORNER[segment]
+        passing = can_pass & active_pass
+        self.pass_leader[~passing] = -1
+        self.target_x = np.where(self.pushing | passing, self.target_x,
+                                 np.where(released, racing_target, self.x))
 
-    def _begin_lane_change(self, car, lane, masks, *, racing_line=False, passing=False, traction_loss=False):
-        travel = max(1, abs(lane - self.lateral[car]))
-        duration = LANE_CHANGE_TIME + (travel - 1) * (CROSS_TRACK_TIME - LANE_CHANGE_TIME) / 3
-        ticks = round((TRACTION_PUSH_TIME if traction_loss else duration) / DT)
-        self.lane_from[car] = self.lateral[car]
-        self.lane_target[car] = lane
-        self.lane_ticks[car] = self.lane_duration[car] = ticks
-        self.lane_transition_timer[car] = ticks + round(LINE_TRANSITION_GRACE / DT) if racing_line else 0
-        self.passing[car] = passing
-        masks[car] = lane_mask(self.lateral[car], lane)
+        obstructions = np.where(lateral_overlap(self.x), gaps, inf)
+        leader = np.argmin(obstructions, axis=1)
+        blocked = obstructions[rows, leader] < PASS_RANGE
+        for car in np.flatnonzero(can_pass & ~passing & blocked):
+            row = gaps[car]
+            neighbors = np.isfinite(row) & (
+                (row <= PASS_FORWARD_CLEARANCE) | (row >= TRACK_LENGTH - PASS_REAR_CLEARANCE)
+            )
+            close_to_offset = np.abs(PASS_OFFSETS[:, None] - self.x[None, :]) < PASS_CLEARANCE
+            clear = ~np.any(close_to_offset & neighbors, axis=1)
+            front_gaps = np.where(close_to_offset, row, inf)
+            front = np.argmin(front_gaps, axis=1)
+            speed_limit = np.where(front_gaps[np.arange(len(PASS_OFFSETS)), front] < PASS_RANGE,
+                                   self.speed[front], inf)
+            usable_speed = np.minimum(preferred[car], speed_limit)
+            lateral_travel = np.abs(PASS_OFFSETS - self.x[car])
+            if IS_CORNER[next_segment[car]]:
+                # Leave enough room to move out and get back onto the next entry.
+                merge_time = (lateral_travel + np.abs(PASS_OFFSETS - next_entry[car])) / MAX_LAT_RATE
+                clear &= entry_distance[car] > self.speed[car] * (merge_time + DT)
+            options = np.flatnonzero(clear & (usable_speed > self.speed[leader[car]] + 0.35))
+            if options.size:
+                best = min(options, key=lambda i: (-usable_speed[i], lateral_travel[i]))
+                self.target_x[car] = PASS_OFFSETS[best]
+                self.pass_leader[car] = leader[car]
 
-    def _advance_lane_changes(self):
-        active = self.lane_ticks > 0
-        self.lane_ticks[active] -= 1
-        progress = 1 - self.lane_ticks[active] / self.lane_duration[active]
-        fraction = progress**2 * (3 - 2 * progress)
-        origin = self.lane_from[active]
-        self.lateral[active] = origin + (self.lane_target[active] - origin) * fraction
-        self.lane[active] = np.rint(self.lateral[active]).astype(int)
-        finished = active & (self.lane_ticks == 0)
-        self.lane_from[finished] = self.lane_target[finished]
-        self.passing[finished] = False
-        self.lane_transition_timer = np.maximum(0, self.lane_transition_timer - 1)
+        return late_pass
 
-    def _change_lines(self, gaps, masks, released, ideal, planned, clean, corner_cap,
-                      pace, top, braking, approach, pass_feasible):
-        """Reserve the source, destination and any intermediate lane."""
-        same_lane = np.where((masks[:, None] & masks[None, :]) != 0, gaps, inf)
-        leaders = np.argmin(same_lane, axis=1)
-        headway = same_lane[np.arange(len(self.lane)), leaders]
-        preferred = np.minimum(np.minimum(top, corner_cap * pace), approach)
-        blocked = pass_feasible & (headway <= 32.0) & (self.speed[leaders] + 0.35 < preferred)
-        eligible = released & (self.lane_ticks == 0)
-        for car in np.flatnonzero(eligible & (blocked | (self.lane != planned))):
-            lane, desired = self.lane[car], planned[car]
-            curve = np.isfinite(corner_cap[car])
-            if abs(lane) > ON_TRACK_LIMIT:
-                recovery = ON_TRACK_LIMIT if lane > 0 else -ON_TRACK_LIMIT
-                if self._clear(car, recovery, gaps, masks, 10, 22):
-                    self._begin_lane_change(car, recovery, masks)
-                continue
-            if blocked[car]:
-                best_lane = lane
-                best_speed = self.speed[leaders[car]]
-                for candidate in (lane - 1, lane + 1):
-                    if abs(candidate) > ON_TRACK_LIMIT or not self._clear(car, candidate, gaps, masks, 10, 22):
-                        continue
-                    line = 1.0 if candidate == ideal[car] else OFF_LINE_SCALAR
-                    limit = corner_cap[car] * line
-                    if self.speed[car] - braking[car] * DT > corner_cap[car] * OFF_LINE_SCALAR:
-                        continue
-                    cap = min(top[car], limit * pace[car], approach[car])
-                    # Closing on a car just beyond the merge window still costs speed.
-                    target_gaps = np.where((masks & lane_mask(candidate, candidate)) != 0, gaps[car], inf)
-                    ahead = int(np.argmin(target_gaps))
-                    if target_gaps[ahead] <= 32:
-                        cap = min(cap, self.speed[ahead])
-                    if cap > best_speed + 0.35:
-                        best_speed, best_lane = cap, candidate
-                if best_lane != lane:
-                    self._begin_lane_change(car, best_lane, masks, passing=True)
-                    continue
-            line_change = desired != 0 and clean[car]
-            can_change = line_change or self.speed[car] - braking[car] * DT <= corner_cap[car] * OFF_LINE_SCALAR
-            if lane != desired and can_change:
-                rear, front = (MIN_HEADWAY, MIN_HEADWAY) if curve else (10, 32)
-                if self._clear(car, desired, gaps, masks, rear, front):
-                    self._begin_lane_change(car, desired, masks, racing_line=line_change)
+    def _steering_step(self, gaps):
+        """Apply rate-limited steering, vetoing merges beside a close body."""
+        max_step = MAX_LAT_RATE * DT
+        next_x = np.clip(self.x + np.clip(self.target_x - self.x, -max_step, max_step),
+                         -LANE_LIMIT, LANE_LIMIT)
+        close = (gaps < MIN_HEADWAY) | (gaps.T < MIN_HEADWAY)
+        # Stopping one car's steering can expose another conflict. Recheck
+        # until all remaining moves are safe against their actual neighbors.
+        while True:
+            swept = lateral_overlap(self.x, next_x)
+            blocked = np.any(close & swept, axis=1) & (next_x != self.x)
+            if not np.any(blocked):
+                return next_x, swept
+            next_x[blocked] = self.x[blocked]
 
     def step(self, count: int = 1):
         """Advance by count fixed physics ticks and return the simulation."""
@@ -435,10 +414,7 @@ class Simulation:
         segment, ideal = sector_at(y)
         radius = RADII[segment]
         curve = IS_CORNER[segment]
-        ahead_segment, ahead_lane = sector_at(y + speed * CROSS_TRACK_TIME)
-        planned = np.where(IS_CORNER[ahead_segment], ahead_lane, ideal)
         released = ~self.grid_car | (self.progress >= GRID_LANE_HOLD)
-        masks = self._lane_masks()
         top, acceleration, braking, lateral = self.parameters.T
         tire = tire_scalar(self.laps)
         mass = mass_scalar(self.progress - self.start)
@@ -446,46 +422,22 @@ class Simulation:
         top = top * (0.97 + 0.03 * tire) * limp
         braking = braking * tire * mass
         tow, dirty_air = self._wake(gaps)
-        clean = dirty_air == 1.0
         grip = lateral * tire * dirty_air
-        ideal_cap = np.where(curve, np.sqrt(grip * np.where(curve, radius, 0)), inf)
         pace = self.pace[np.arange(len(y)), segment]
         approach = braking_target(y, speed, grip, braking, self.pace[:, IS_CORNER])
-        pass_segment, _ = sector_at(y + speed * LANE_CHANGE_TIME)
-        entering_on_pass = (pass_segment != segment) & IS_CORNER[pass_segment]
-        entry_distance = (STARTS[pass_segment] - y) % TRACK_LENGTH
-        pass_radius = np.where(entering_on_pass, RADII[pass_segment], 0.0) * OFF_LINE_SCALAR**2
-        # Decline a pass if the car would enter the corner before completing
-        # the move and could not brake for the tighter off-line radius.
-        passing_grip = lateral * tire * DIRTY_AIR_GRIP
-        safe_entry_speed_sq = passing_grip * pass_radius + 2 * BRAKING_EFFICIENCY * braking * entry_distance
-        pass_feasible = ~entering_on_pass | (speed**2 <= safe_entry_speed_sq)
-        self._change_lines(gaps, masks, released, ideal, planned, clean, ideal_cap,
-                           pace, top, braking, approach, pass_feasible)
-        line = apex_scalar(self.lane, ideal, curve)
-        # The swept entry-to-apex path is the racing line during a deliberate
-        # clean-air transition. Keep its radius for 0.35 s at the phase boundary.
-        on_planned_line = clean & (self.lane_transition_timer > 0) & (np.abs(self.lane) <= ON_TRACK_LIMIT)
-        line = np.where(curve & on_planned_line, 1.0, line)
+        line = apex_scalar(self.x, ideal, curve)
         effective_radius = radius * line**2
-        corner_cap = ideal_cap * line
+        corner_cap = np.where(curve, np.sqrt(grip * np.where(curve, effective_radius, 0)), inf)
         free_speed = np.where(curve, top, top * tow * line)
         target = np.minimum(np.minimum(free_speed, corner_cap * pace), approach)
-        if np.any(self.passing):
-            # A pass can straddle a corner entry. Its braking target follows
-            # the tighter lane and the wake of the car being overtaken.
-            passing = self.passing
-            pass_approach = braking_target(y[passing], speed[passing], passing_grip[passing],
-                                           braking[passing], pace=OFF_LINE_SCALAR)
-            target[passing] = np.minimum(target[passing], pass_approach)
-        preparing = released & ~on_planned_line & ((planned != self.lane) | (self.lane_ticks > 0))
-        target = np.where(preparing, np.minimum(target, ideal_cap * pace * OFF_LINE_SCALAR), target)
+        late_pass = self._plan_steering(y, segment, gaps, target, released)
+        next_x, swept = self._steering_step(gaps)
         target = np.where(self.grid_car & (self.progress < 0), np.minimum(target, GRID_SPEED), target)
 
         rows = np.arange(len(y))
-        lane_gaps = np.where((masks[:, None] & masks[None, :]) != 0, gaps, inf)
-        leader = np.argmin(lane_gaps, axis=1)
-        headway = lane_gaps[rows, leader]
+        body_gaps = np.where(swept, gaps, inf)
+        leader = np.argmin(body_gaps, axis=1)
+        headway = body_gaps[rows, leader]
         # Anticipate queues. The separate hard constraint also covers sudden
         # scrubs, stopped cars, and simultaneously braking chains.
         if np.any(np.isfinite(headway)):
@@ -503,12 +455,13 @@ class Simulation:
         next_speed = speed + change
 
         over_limit = curve & (next_speed**2 / effective_radius > grip + 1e-10)
-        lost_grip = over_limit & (self.passing | self.speed_override)
-        for car in np.flatnonzero(lost_grip):
-            outside = -1 if SEGMENTS[segment[car]].line[0] < 0 else 1
-            pushed = max(-LANE_LIMIT, min(LANE_LIMIT, self.lane[car] + outside))
-            if pushed != self.lane_target[car] and self._clear(car, pushed, gaps, masks, MIN_HEADWAY, MIN_HEADWAY):
-                self._begin_lane_change(car, pushed, masks, traction_loss=True)
+        lost_grip = over_limit & (late_pass | self.speed_override)
+        if np.any(lost_grip):
+            outside = -DIRECTIONS[segment[lost_grip]]
+            self.target_x[lost_grip] = np.clip(self.x[lost_grip] + outside, -LANE_LIMIT, LANE_LIMIT)
+            self.pushing[lost_grip] = True
+            next_x, swept = self._steering_step(gaps)
+            body_gaps = np.where(swept, gaps, inf)
         speed[lost_grip] *= TRACTION_SCRUB
         next_speed[lost_grip] *= TRACTION_SCRUB
         self.speed_override &= next_speed > target + 1e-9
@@ -516,10 +469,9 @@ class Simulation:
         self.overshoots += int(np.count_nonzero(lost_grip))
 
         advance = 0.5 * (speed + next_speed) * DT
-        lane_gaps = np.where((masks[:, None] & masks[None, :]) != 0, gaps, inf)
-        room = np.maximum(0, lane_gaps - MIN_HEADWAY - 1e-9)
+        room = np.maximum(0, body_gaps - MIN_HEADWAY - 1e-9)
         safe = advance
-        # For each directed same-lane link, a follower may use its available
+        # For each pair whose boxes overlap laterally, a follower may use its available
         # room plus its leader's safe motion. Propagate reductions around the
         # loop until every link holds, including links across start/finish.
         for _ in range(len(y)):
@@ -531,7 +483,7 @@ class Simulation:
         self.integrated_speed = self.speed.copy()
         self.progress += safe
         self._time_laps(safe)
-        self._advance_lane_changes()
+        self.x = next_x
         self.steps += 1
 
     def _time_laps(self, advance):
@@ -554,7 +506,6 @@ class Simulation:
         gt_order = self.hypercars + np.argsort(-self.progress[self.hypercars:], kind="stable")
         gaps = -np.diff(self.progress[hy_order])
         y = self.progress % TRACK_LENGTH
-        masks = self._lane_masks()
         tire = tire_scalar(self.laps)
         laps = int(np.sum(self.laps[:self.hypercars]))
         cars = []
@@ -564,8 +515,7 @@ class Simulation:
                 cars.append({
                     "id": entry.id, "class": entry.category, "model": entry.model,
                     "number": entry.number, "color": entry.color, "accent": entry.accent,
-                    "rank": rank, "x": int(self.lane[i]), "lateral_x": float(self.lateral[i]), "y": float(y[i]),
-                    "reserved_lanes": int(masks[i]),
+                    "rank": rank, "x": float(self.x[i]), "target_x": float(self.target_x[i]), "y": float(y[i]),
                     "v": float(self.speed[i]), "laps": int(self.laps[i]),
                     "last_lap": float(self.last_lap[i]) if self.laps[i] else None,
                     "gap": float(self.progress[order[0]] - self.progress[i]),
