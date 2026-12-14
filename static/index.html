@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>World Endurance Mini · Le Mans</title>
+<style>
+  :root {
+    --bg: #0c1015; --panel: #131922; --field: #10161e; --border: #293340;
+    --ink: #edf2f8; --muted: #a2afbf; --dim: #78889b;
+    --lime: #c6f36e; --orange: #ffa15f; --blue: #72d6f7;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    color: var(--ink); background: var(--bg);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-width: 300px; }
+  button, select, input { font: inherit; }
+  button, select { color: var(--ink); background: #171f2a; border: 1px solid var(--border); cursor: pointer; border-radius: 5px; }
+  button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-visible {
+    outline: 2px solid var(--lime); outline-offset: 3px;
+  }
+  button:disabled, input:disabled { cursor: default; opacity: .52; }
+  button:hover:not(:disabled), select:hover { border-color: var(--dim); }
+  .mono, output, .metric strong, .leaderboard { font-family: "Cascadia Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .shell { max-width: 1580px; margin: auto; padding: 0 clamp(14px, 3vw, 46px) 30px; }
+  .topbar {
+    min-height: 64px; display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid var(--border); gap: 15px;
+  }
+  .brand { display: flex; gap: 11px; align-items: center; font-weight: 740; letter-spacing: -.02em; white-space: nowrap; }
+  .brand-mark { width: 28px; height: 21px; display: flex; gap: 4px; transform: skewX(-16deg); }
+  .brand-mark i { width: 6px; background: var(--lime); }
+  .brand-mark i:nth-child(2) { opacity: .65; }
+  .brand-mark i:nth-child(3) { opacity: .32; }
+  .connection { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: .75rem; }
+  #status { white-space: nowrap; }
+  .dot { display: inline-block; border-radius: 50%; width: 7px; height: 7px; background: var(--orange); }
+  .dot.live { background: var(--lime); box-shadow: 0 0 10px #c6f36863; }
+  #clock { border-left: 1px solid var(--border); padding-left: 10px; color: var(--ink); white-space: nowrap; }
+  .intro { padding: 23px 0 20px; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: clamp(1.75rem, 3.35vw, 3rem); letter-spacing: -.055em; line-height: 1.1; font-weight: 740; }
+  .intro p { color: var(--muted); margin-top: 8px; font-size: .88rem; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(275px, 312px); gap: 14px; align-items: start; }
+  .column { min-width: 0; display: grid; gap: 14px; }
+  .panel { min-width: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); overflow: hidden; }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px 16px;
+    min-height: 49px; padding: 10px 15px; border-bottom: 1px solid var(--border);
+  }
+  h2 { font-size: .9rem; letter-spacing: .005em; font-weight: 700; }
+  .legend { display: flex; gap: 8px 15px; flex-wrap: wrap; color: var(--muted); font-size: .69rem; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 12px; height: 3px; background: var(--swatch); border-radius: 3px; }
+  .swatch.dashed { height: 0; border-top: 2px dashed var(--swatch); background: none; border-radius: 0; }
+  .canvas-wrap { position: relative; background: var(--field); }
+  canvas { display: block; width: 100%; }
+  #map { height: clamp(310px, 28vw, 410px); }
+  #strip { height: 113px; cursor: crosshair; }
+  #chart { height: 140px; }
+  #strip-mode { padding: 4px 6px; color: var(--muted); font-size: .72rem; }
+  #view-label { color: var(--muted); font-size: .68rem; }
+  .strip-tools { display: flex; align-items: center; gap: 9px; }
+  .tooltip {
+    position: absolute; display: none; pointer-events: none; z-index: 1;
+    padding: 7px 9px; border: 1px solid var(--border); border-radius: 5px;
+    background: #171f2a; color: var(--ink); font: .72rem/1.5 Consolas, monospace;
+    max-width: max(145px, 65%); white-space: pre-line;
+  }
+  .controls-body { padding: 15px; }
+  .slider label { display: flex; align-items: center; justify-content: space-between; font-size: .82rem; }
+  output { font-size: .88rem; font-weight: 700; }
+  .slider + .slider { margin-top: 15px; }
+  input[type=range] { display: block; width: 100%; margin: 8px 0 0; accent-color: var(--slider-color); cursor: pointer; }
+  .ranges { display: flex; justify-content: space-between; margin-top: 3px; color: var(--dim); font-size: .65rem; }
+  #traffic-mode { color: var(--muted); font-size: .68rem; min-height: 1.3em; margin-top: 8px; }
+  .speed-label { display: block; color: var(--muted); font-size: .74rem; margin: 14px 0 7px; }
+  .buttons { display: flex; gap: 6px; }
+  .buttons button { flex: 1; padding: 7px 5px; font-size: .75rem; }
+  button[aria-pressed=true] { color: var(--lime); border-color: #688741; background: #222e20; }
+  .actions { margin-top: 11px; }
+  .actions button:first-child { background: var(--lime); border-color: var(--lime); color: #18200c; font-weight: 750; }
+  .metrics { padding: 3px 15px; }
+  .metric { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 10px 0; }
+  .metric + .metric { border-top: 1px solid var(--border); }
+  .metric dt { color: var(--muted); font-size: .75rem; }
+  .metric dd { margin: 0; white-space: nowrap; }
+  .metric strong { font-size: .96rem; font-weight: 700; }
+  .metric small { color: var(--muted); margin-left: 3px; }
+  #gap-std { color: var(--lime); }
+  #overshoots { color: var(--orange); }
+  .class-filter { display: flex; gap: 5px; }
+  .class-filter button { padding: 4px 8px; font-size: .68rem; }
+  .leaderboard { max-height: 294px; min-height: 147px; overflow: auto; scrollbar-width: thin; }
+  table { width: 100%; border-collapse: collapse; text-align: left; font-size: .71rem; }
+  th, td { padding: 6px 8px; }
+  th { position: sticky; top: 0; color: var(--dim); background: var(--panel); font-weight: 500; }
+  th:first-child, td:first-child { padding-left: 15px; }
+  th:last-child, td:last-child { padding-right: 15px; text-align: right; }
+  td { border-top: 1px solid #222b37; white-space: nowrap; }
+  td.car { width: 50%; max-width: 125px; overflow: hidden; text-overflow: ellipsis; }
+  td.rank { color: var(--muted); }
+  td b { display: inline-flex; min-width: 25px; justify-content: center; border-left: 2px solid var(--car-accent); margin-right: 6px; }
+  tr.selected td { background: #273527; }
+  tr[data-car] { cursor: pointer; }
+  td.empty { text-align: left; padding: 18px 15px; color: var(--muted); }
+  .strip-key { padding: 7px 15px; border-top: 1px solid var(--border); }
+  @media (max-width: 830px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .sidebar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .leaderboard-panel { grid-column: 1 / -1; }
+    #map { height: clamp(275px, 65vw, 460px); }
+  }
+  @media (max-width: 450px) {
+    .sidebar { grid-template-columns: minmax(0, 1fr); }
+    .panel-head { flex-wrap: wrap; }
+    #view-label { display: none; }
+    .intro { padding: 18px 0; }
+    .connection { gap: 5px; }
+    #clock { padding-left: 5px; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>World Endurance Mini</div>
+    <div class="connection"><span class="dot" id="status-dot"></span><span id="status" role="status">Connecting</span><time id="clock" class="mono">00:00.0</time></div>
+  </header>
+  <div class="intro">
+    <h1>Multi-Class Accordion Effect</h1>
+    <p>Circuit de la Sarthe · Le Mans · 13.626 km</p>
+  </div>
+  <main class="layout">
+    <div class="column">
+      <section class="panel" aria-labelledby="map-heading">
+        <div class="panel-head">
+          <h2 id="map-heading">Circuit map</h2>
+          <div class="legend">
+            <span><i class="swatch" style="--swatch:#53637a"></i>Straight</span>
+            <span><i class="swatch" style="--swatch:#eea560"></i>Corner</span>
+            <span><i class="swatch" style="--swatch:#f57558"></i>Porsche Curves</span>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="map" aria-label="Circuit de la Sarthe map with Hypercar and LMGT3 positions"></canvas>
+          <div class="tooltip" id="map-tip"></div>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="strip-heading">
+        <div class="panel-head">
+          <h2 id="strip-heading">Unrolled track</h2>
+          <div class="strip-tools">
+            <span id="view-label">0–13,626 m</span>
+            <select id="strip-mode" aria-label="Track strip zoom">
+              <option value="full">Full lap</option>
+              <option value="detail">600 m detail</option>
+            </select>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="strip" tabindex="0" aria-label="Five physical lanes. Click to zoom or use the arrow keys to pan the detail view."></canvas>
+          <div class="tooltip" id="strip-tip"></div>
+        </div>
+        <div class="legend strip-key">
+          <span><i class="swatch" style="--swatch:var(--lime)"></i>Hypercar</span>
+          <span><i class="swatch" style="--swatch:var(--orange)"></i>LMGT3</span>
+          <span><i class="swatch" style="--swatch:var(--blue)"></i>Wake · 45 m behind</span>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="chart-heading">
+        <div class="panel-head">
+          <h2 id="chart-heading">Hypercar gaps</h2>
+          <div class="legend">
+            <span><i class="swatch" style="--swatch:var(--lime)"></i>Gap spread (σ)</span>
+            <span><i class="swatch dashed" style="--swatch:var(--blue)"></i>P1–P2</span>
+          </div>
+        </div>
+        <div class="canvas-wrap"><canvas id="chart" aria-label="Gap standard deviation and P1 to P2 gap in metres over 90 simulation seconds"></canvas></div>
+      </section>
+    </div>
+    <aside class="column sidebar">
+      <section class="panel" aria-labelledby="controls-heading">
+        <div class="panel-head"><h2 id="controls-heading">Simulation controls</h2></div>
+        <div class="controls-body">
+          <div class="slider" style="--slider-color:var(--lime)">
+            <label for="hypercars">Hypercars <output id="hy-value" for="hypercars">12</output></label>
+            <input id="hypercars" type="range" min="2" max="24" value="12" disabled>
+            <div class="ranges"><span>2</span><span>24</span></div>
+          </div>
+          <div class="slider" style="--slider-color:var(--orange)">
+            <label for="gt3">LMGT3 traffic <output id="gt-value" for="gt3">16</output></label>
+            <input id="gt3" type="range" min="0" max="30" value="16" disabled>
+            <div class="ranges"><span>0</span><span>30</span></div>
+          </div>
+          <p id="traffic-mode">Mixed-class traffic</p>
+          <span class="speed-label" id="speed-label">Simulation speed</span>
+          <div class="buttons" id="speed-buttons" role="group" aria-labelledby="speed-label">
+            <button data-speed="1" aria-pressed="true" disabled>1×</button>
+            <button data-speed="2" aria-pressed="false" disabled>2×</button>
+            <button data-speed="5" aria-pressed="false" disabled>5×</button>
+            <button data-speed="10" aria-pressed="false" disabled>10×</button>
+          </div>
+          <div class="buttons actions"><button id="pause" disabled>Pause</button><button id="reset" disabled>Reset</button></div>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="metrics-heading">
+        <div class="panel-head"><h2 id="metrics-heading">Live telemetry</h2></div>
+        <dl class="metrics">
+          <div class="metric"><dt>Hypercar gap spread (σ)</dt><dd><strong id="gap-std">—</strong><small>m</small></dd></div>
+          <div class="metric"><dt>P1–P2 gap</dt><dd><strong id="p1-gap">—</strong><small>m</small></dd></div>
+          <div class="metric"><dt>Average Hypercar lap</dt><dd><strong id="avg-lap">—</strong></dd></div>
+          <div class="metric"><dt>Traction overshoots</dt><dd><strong id="overshoots">0</strong></dd></div>
+        </dl>
+      </section>
+      <section class="panel leaderboard-panel" aria-labelledby="leaderboard-heading">
+        <div class="panel-head">
+          <h2 id="leaderboard-heading">Class leaderboard</h2>
+          <div class="class-filter" role="group" aria-label="Select leaderboard class">
+            <button data-class="HY" aria-pressed="true">HY</button>
+            <button data-class="GT3" aria-pressed="false">GT3</button>
+          </div>
+        </div>
+        <div class="leaderboard" tabindex="0" aria-label="Scrollable leaderboard">
+          <table>
+            <thead><tr><th scope="col">Pos</th><th scope="col">Car</th><th scope="col">Lap</th><th scope="col">Gap (m)</th></tr></thead>
+            <tbody id="standings"><tr><td class="empty" colspan="4">Waiting for race data</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </aside>
+  </main>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const colors = {
+  lime: "#c6f36e", blue: "#72d6f7", orange: "#ffa15f",
+  corner: "#eea560", porsche: "#f57558", muted: "#92a3b6",
+};
+const trackColor = segment => segment.start === 12150 ? colors.porsche : colors.corner;
+const classColor = car => car.class === "HY" ? colors.lime : colors.orange;
+const mono = size => `${size}px "Cascadia Mono", Consolas, monospace`;
+const formatNumber = new Intl.NumberFormat("en-US");
+const wrap = (value, length) => ((value % length) + length) % length;
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const timeLabel = value => {
+  const tenths = Math.floor(value * 10 + 1e-6);
+  return `${String(Math.floor(tenths / 600)).padStart(2, "0")}:${String(Math.floor(tenths / 10) % 60).padStart(2, "0")}.${tenths % 10}`;
+};
+
+let track, state, lastFrame, receivedAt = 0, socket, selectedCar, lastTableAt = -Infinity;
+let detailStart = 11900;
+let leaderboardClass = "HY";
+const visuals = new Map();
+const history = [];
+const pending = new Map();
+const controls = [
+  $("hypercars"), $("gt3"), $("pause"), $("reset"), ...document.querySelectorAll("[data-speed]"),
+];
+const mapHits = [], stripHits = [];
+let stripGeometry = null;
+
+function status(text, connected = false) {
+  if ($("status").textContent !== text) $("status").textContent = text;
+  $("status-dot").classList.toggle("live", connected);
+}
+
+function send(message) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
+function connect() {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  socket = new WebSocket(`${protocol}//${location.host}/ws`);
+  socket.onmessage = event => {
+    const data = JSON.parse(event.data);
+    if (data.type === "track") {
+      track = data;
+      buildMap();
+      return;
+    }
+    const newRun = !state || data.generation !== state.generation || data.time < state.time;
+    if (newRun) {
+      visuals.clear();
+      history.length = 0;
+      lastTableAt = -Infinity;
+    }
+    lastFrame = newRun ? data : state;
+    state = data;
+    receivedAt = performance.now();
+    if (!history.length || data.time >= history.at(-1).time + 0.5) {
+      history.push({ time: data.time, spread: data.gap_std, lead: data.p1_p2_gap });
+      while (history.length > 1 && history[1].time < data.time - 90) history.shift();
+    }
+    if (selectedCar && !data.cars.some(car => car.id === selectedCar)) selectedCar = null;
+    controls.forEach(control => { control.disabled = false; });
+    updateTelemetry();
+  };
+  socket.onclose = () => {
+    status("Reconnecting");
+    controls.forEach(control => { control.disabled = true; });
+    state = undefined;
+    pending.clear();
+    setTimeout(connect, 1000);
+  };
+}
+
+function updateTelemetry() {
+  status(state.paused ? "Paused" : "Live", !state.paused);
+  $("clock").textContent = timeLabel(state.time);
+  for (const [key, outputId] of [["hypercars", "hy-value"], ["gt3", "gt-value"]]) {
+    const request = pending.get(key);
+    if (!request || (request.sent && (state[key] === request.value || performance.now() > request.deadline))) {
+      pending.delete(key);
+      $(key).value = state[key];
+      $(outputId).value = state[key];
+    }
+  }
+  $("traffic-mode").textContent = state.gt3 === 0 ? "Hypercar-only baseline" : "Mixed-class traffic";
+  $("pause").textContent = state.paused ? "Resume" : "Pause";
+  for (const button of document.querySelectorAll("[data-speed]")) {
+    button.setAttribute("aria-pressed", Number(button.dataset.speed) === state.speed);
+  }
+  $("gap-std").textContent = state.gap_std.toFixed(1);
+  $("p1-gap").textContent = state.p1_p2_gap.toFixed(1);
+  $("avg-lap").textContent = state.avg_hy_lap === null ? "—" : timeLabel(state.avg_hy_lap);
+  $("overshoots").textContent = formatNumber.format(state.overshoots);
+  if (receivedAt - lastTableAt > 230) renderTable();
+}
+
+function renderTable() {
+  lastTableAt = receivedAt;
+  if (!state) return;
+  const rows = state.cars.filter(car => car.class === leaderboardClass);
+  const body = $("standings");
+  body.replaceChildren();
+  if (!rows.length) {
+    const cell = body.insertRow().insertCell();
+    cell.className = "empty";
+    cell.colSpan = 4;
+    cell.textContent = "No LMGT3 cars on track";
+  }
+  for (const car of rows) {
+    const row = body.insertRow();
+    row.dataset.car = car.id;
+    row.classList.toggle("selected", selectedCar === car.id);
+    const rank = row.insertCell();
+    rank.className = "rank";
+    rank.textContent = String(car.rank).padStart(2, "0");
+    const name = row.insertCell();
+    name.className = "car";
+    name.title = car.model;
+    const number = document.createElement("b");
+    number.style.setProperty("--car-accent", car.accent);
+    number.textContent = car.number;
+    name.append(number, car.model);
+    row.insertCell().textContent = car.laps;
+    row.insertCell().textContent = car.rank === 1 ? "—" : `+${car.gap.toFixed(1)}`;
+  }
+}
+
+let sliderTimer;
+function flushSliders() {
+  clearTimeout(sliderTimer);
+  const message = { type: "configure" };
+  for (const [key, request] of pending) {
+    if (request.sent) continue;
+    message[key] = request.value;
+    request.sent = true;
+    request.deadline = performance.now() + 1000;
+  }
+  if (Object.keys(message).length > 1) send(message);
+}
+for (const [key, outputId] of [["hypercars", "hy-value"], ["gt3", "gt-value"]]) {
+  $(key).addEventListener("input", () => {
+    const value = Number($(key).value);
+    $(outputId).value = value;
+    pending.set(key, { value, sent: false });
+    clearTimeout(sliderTimer);
+    sliderTimer = setTimeout(flushSliders, 100);
+  });
+  $(key).addEventListener("change", flushSliders);
+}
+$("speed-buttons").onclick = event => {
+  const speed = Number(event.target.dataset.speed);
+  if (speed) send({ type: "configure", speed });
+};
+$("pause").onclick = () => send({ type: "pause", paused: !state.paused });
+$("reset").onclick = () => {
+  flushSliders();
+  send({ type: "reset" });
+};
+for (const button of document.querySelectorAll("[data-class]")) {
+  button.onclick = () => {
+    leaderboardClass = button.dataset.class;
+    document.querySelectorAll("[data-class]").forEach(item => {
+      item.setAttribute("aria-pressed", item === button);
+    });
+    renderTable();
+  };
+}
+$("standings").onclick = event => {
+  const row = event.target.closest("[data-car]");
+  if (row) selectCar(row.dataset.car);
+};
+function selectCar(id) {
+  selectedCar = selectedCar === id ? null : id;
+  renderTable();
+}
+
+// Original schematic, with one spline section per physics segment. Each
+// section is arc-length sampled and mapped to its exact model metre interval.
+const anchors = [
+  [110, 227], [128, 127], [193, 78], [262, 98], [423, 111],
+  [461, 114], [598, 125], [638, 128], [772, 145], [779, 194],
+  [622, 291], [530, 332], [297, 319], [138, 273],
+];
+const bends = {
+  1: [[136, 104], [155, 109], [158, 86], [174, 67]],
+  2: [[216, 82], [233, 106]],
+  4: [[435, 112], [438, 130], [453, 130]],
+  6: [[611, 126], [613, 142], [628, 143]],
+  7: [[715, 132], [751, 139]],
+  8: [[790, 151], [802, 162], [791, 181]],
+  9: [[714, 243], [656, 266]],
+  10: [[602, 315], [574, 295], [549, 296]],
+  11: [[498, 342], [401, 332]],
+  12: [[257, 315], [239, 290], [217, 297], [195, 305], [180, 278], [155, 279]],
+  13: [[127, 273], [133, 257], [114, 259], [106, 247]],
+};
+const labelAnchors = [
+  [420, 61, "MULSANNE STRAIGHT"], [9, 102, "DUNLOP"],
+  [203, 48, "TERTRE ROUGE"], [403, 164, "FORZA"], [602, 177, "MICHELIN"],
+  [784, 221, "MULSANNE"], [536, 370, "INDIANAPOLIS / ARNAGE"],
+  [211, 365, "PORSCHE CURVES"], [16, 287, "FORD"], [12, 199, "PIT STRAIGHT"],
+];
+const mapSections = [];
+let mapScale, mapX, mapY;
+
+function buildMap() {
+  const knots = [], indices = [];
+  for (let i = 0; i < anchors.length; i++) {
+    indices.push(knots.length);
+    knots.push(anchors[i], ...(bends[i] || []));
+  }
+  indices.push(knots.length);
+  const get = i => knots[wrap(i, knots.length)];
+  mapSections.length = 0;
+  for (let section = 0; section < anchors.length; section++) {
+    const points = [[...get(indices[section]), 0]];
+    let length = 0;
+    for (let i = indices[section]; i < indices[section + 1]; i++) {
+      const [a, b, c, d] = [get(i - 1), get(i), get(i + 1), get(i + 2)];
+      // Limit endpoint tangents to the local chord scale around tight chicanes.
+      const chord = Math.hypot(c[0] - b[0], c[1] - b[1]);
+      const left = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const right = Math.hypot(d[0] - c[0], d[1] - c[1]);
+      for (let j = 1; j <= 32; j++) {
+        const t = j / 32, t2 = t * t, t3 = t2 * t;
+        const xy = b.map((value, k) => (2 * t3 - 3 * t2 + 1) * value
+          + (t3 - 2 * t2 + t) * (c[k] - a[k]) * chord / (left + chord)
+          + (-2 * t3 + 3 * t2) * c[k]
+          + (t3 - t2) * (d[k] - value) * chord / (right + chord));
+        const previous = points.at(-1);
+        length += Math.hypot(xy[0] - previous[0], xy[1] - previous[1]);
+        points.push([...xy, length]);
+      }
+    }
+    mapSections.push(points);
+  }
+}
+
+function pointAt(y) {
+  const index = track.segments.findIndex(segment => y < segment.end);
+  const segment = track.segments[index], points = mapSections[index];
+  const distance = (y - segment.start) / (segment.end - segment.start) * points.at(-1)[2];
+  let low = 1, high = points.length - 1;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (points[mid][2] < distance) low = mid + 1;
+    else high = mid;
+  }
+  const [ax, ay, ad] = points[low - 1], [bx, by, bd] = points[low];
+  const f = (distance - ad) / (bd - ad);
+  return [ax + (bx - ax) * f, ay + (by - ay) * f, Math.atan2(by - ay, bx - ax)];
+}
+
+function surface(canvas) {
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  const density = window.devicePixelRatio || 1;
+  const pixels = [Math.round(width * density), Math.round(height * density)];
+  if (canvas.width !== pixels[0] || canvas.height !== pixels[1]) {
+    [canvas.width, canvas.height] = pixels;
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(density, 0, 0, density, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  return [ctx, width, height];
+}
+
+function paths(ctx, sections) {
+  ctx.beginPath();
+  for (const points of sections) {
+    ctx.moveTo(points[0][0], points[0][1]);
+    for (const [x, y] of points.slice(1)) ctx.lineTo(x, y);
+  }
+}
+
+function polygon(ctx, points, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(...points[0]);
+  for (const point of points.slice(1)) ctx.lineTo(...point);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function sprite(ctx, car, x, y, angle, size) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(size, size);
+  if (selectedCar === car.id) {
+    ctx.strokeStyle = colors.lime;
+    ctx.lineWidth = 0.95;
+    ctx.strokeRect(-8, -5.4, 16, 10.8);
+  }
+  ctx.fillStyle = "#090c10";
+  ctx.fillRect(-5.4, -3.7, 10.4, 7.4);
+  if (car.class === "HY") {
+    polygon(ctx, [[-6, -2.9], [3.5, -3.1], [6.4, -2.1], [6.4, 2.1], [3.5, 3.1], [-6, 2.9]], car.color);
+    polygon(ctx, [[-3.8, -0.8], [1.7, -1.5], [4.7, 0], [1.7, 1.5], [-3.8, 0.8]], "#17212b");
+    ctx.fillStyle = car.accent;
+    ctx.fillRect(-5.9, -3.7, 1.4, 7.4);
+    ctx.fillRect(4.6, -2.45, 1.4, 0.7);
+    ctx.fillRect(4.6, 1.75, 1.4, 0.7);
+  } else {
+    polygon(ctx, [[-5.6, -2.5], [-4.5, -3.4], [4, -3.4], [5.9, -2.2], [5.9, 2.2], [4, 3.4], [-4.5, 3.4], [-5.6, 2.5]], car.color);
+    polygon(ctx, [[-2.8, -2.45], [1.35, -1.9], [2.35, -1.25], [2.35, 1.25], [1.35, 1.9], [-2.8, 2.45]], "#17212b");
+    ctx.fillStyle = car.accent;
+    ctx.fillRect(-5.6, -2.9, 1.1, 5.8);
+    ctx.fillRect(4.4, -2.4, 1.2, 0.8);
+    ctx.fillRect(4.4, 1.6, 1.2, 0.8);
+  }
+  ctx.restore();
+}
+
+function drawMap(cars) {
+  const [ctx, w, h] = surface($("map"));
+  const glow = ctx.createRadialGradient(w * 0.53, h * 0.46, 8, w * 0.53, h * 0.46, w * 0.65);
+  glow.addColorStop(0, "#1a2532");
+  glow.addColorStop(1, "#10161e");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = "#9db6d213";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 18.5; x < w; x += 28) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
+  for (let y = 18.5; y < h; y += 28) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
+  ctx.stroke();
+  if (!track) return;
+
+  mapScale = Math.min((w - 24) / 860, (h - 16) / 387);
+  mapX = (w - 860 * mapScale) / 2;
+  mapY = (h - 387 * mapScale) / 2;
+  ctx.save();
+  ctx.translate(mapX, mapY);
+  ctx.scale(mapScale, mapScale);
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  // Draw the loop as one path for uninterrupted borders, lanes and dashes.
+  const loop = mapSections.flat();
+  paths(ctx, [loop]);
+  ctx.closePath();
+  for (const [width, color] of [[26, "#0a1017"], [22, "#58677a"], [19, "#273442"]]) {
+    ctx.lineWidth = width;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+  for (const [i, segment] of track.segments.entries()) {
+    if (segment.kind !== "CORNER") continue;
+    paths(ctx, [mapSections[i]]);
+    ctx.lineCap = "butt";
+    ctx.lineWidth = 19;
+    ctx.strokeStyle = segment.start === 12150 ? "#884333" : "#694a36";
+    ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = trackColor(segment);
+    ctx.stroke();
+  }
+  for (const offset of [-3.2, 3.2]) {
+    const lane = loop.map(([x, y], i) => {
+      const before = loop[wrap(i - 1, loop.length)], after = loop[(i + 1) % loop.length];
+      const angle = Math.atan2(after[1] - before[1], after[0] - before[0]);
+      return [x - Math.sin(angle) * offset, y + Math.cos(angle) * offset];
+    });
+    paths(ctx, [lane]);
+    ctx.lineWidth = 0.75;
+    ctx.setLineDash([4, 5]);
+    ctx.strokeStyle = "#e1e8f66a";
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  const [sx, sy, heading] = pointAt(0);
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(heading);
+  for (let row = 0; row < 6; row++) {
+    for (let col = 0; col < 2; col++) {
+      ctx.fillStyle = (col + row) % 2 ? "#f1f5f8" : "#111923";
+      ctx.fillRect(col * 3 - 3, row * 3 - 9, 3, 3);
+    }
+  }
+  ctx.restore();
+  ctx.font = mono(Math.max(11, 8 / mapScale));
+  ctx.textBaseline = "middle";
+  for (const [x, y, text] of labelAnchors) {
+    if (w < 470 && ["FORZA", "MICHELIN", "FORD", "PIT STRAIGHT"].includes(text)) continue;
+    ctx.fillStyle = text === "PORSCHE CURVES" ? colors.orange : "#aab9ca";
+    ctx.fillText(text, x, y);
+  }
+  mapHits.length = 0;
+  for (const car of cars) {
+    const [centerX, centerY, angle] = pointAt(car.visualY);
+    const x = centerX - Math.sin(angle) * car.visualX * 5.8;
+    const y = centerY + Math.cos(angle) * car.visualX * 5.8;
+    sprite(ctx, car, x, y, angle, Math.max(1, 0.58 / mapScale));
+    mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
+  }
+  ctx.restore();
+}
+
+function drawStrip(cars) {
+  const [ctx, w, h] = surface($("strip"));
+  if (!track) return;
+  const detailed = $("strip-mode").value === "detail";
+  const start = detailed ? detailStart : 0, span = detailed ? 600 : track.length;
+  const end = start + span, left = 62, right = w - 13, top = 8, laneH = 15;
+  const bottom = top + laneH * 5;
+  const scale = (right - left) / span;
+  const px = distance => left + (distance - start) * scale;
+  stripGeometry = { left, right, start, span };
+  ctx.font = mono(10);
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "right";
+  for (const [row, name] of ["−2 off", "−1", "0", "+1", "+2 off"].entries()) {
+    const y = top + laneH * row;
+    ctx.fillStyle = row === 0 || row === 4 ? "#171d26" : "#212c39";
+    ctx.fillRect(left, y, right - left, laneH - 1);
+    ctx.fillStyle = colors.muted;
+    ctx.fillText(name, left - 8, y + laneH / 2);
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left, top, right - left, bottom - top);
+  ctx.clip();
+  for (const segment of track.segments) {
+    if (segment.kind !== "CORNER") continue;
+    ctx.globalAlpha = 0.19;
+    ctx.fillStyle = trackColor(segment);
+    ctx.fillRect(px(segment.start), top, (segment.end - segment.start) * scale, bottom - top);
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(px(segment.start), top, (segment.end - segment.start) * scale, 2);
+  }
+  ctx.globalAlpha = 1;
+  const step = detailed ? 100 : 2000;
+  for (let y = Math.ceil(start / step) * step; y < end; y += step) {
+    ctx.fillStyle = "#aabacd28";
+    ctx.fillRect(px(y), top, 1, bottom - top);
+  }
+  stripHits.length = 0;
+  for (const car of cars) {
+    // True lane and distance on the diagnostic. Wakes may straddle start/finish.
+    const py = top + (car.x + 2.5) * laneH;
+    for (const y of [car.y, car.y + track.length, car.y - track.length]) {
+      if (y + track.car_length / 2 < start || y - track.wake > end) continue;
+      polygon(ctx, [[px(y), py], [px(y - track.wake), py - 10], [px(y - track.wake), py + 10]], "#72d6f74d");
+    }
+  }
+  for (const car of cars) {
+    const y = car.y;
+    if (y < start || y > end) continue;
+    const x = px(y), py = top + (car.x + 2.5) * laneH;
+    const carWidth = Math.max(1.7, track.car_length * scale);
+    if (selectedCar === car.id) {
+      ctx.strokeStyle = "#fff";
+      ctx.strokeRect(x - carWidth / 2 - 2, py - 5, carWidth + 4, 10);
+    }
+    ctx.fillStyle = classColor(car);
+    ctx.fillRect(x - carWidth / 2, py - 3, carWidth, 6);
+    stripHits.push({ x, y: py, car });
+  }
+  ctx.restore();
+  const tick = detailed ? (w < 530 ? 200 : 100) : (w < 530 ? 4000 : 2000);
+  ctx.textAlign = "center";
+  ctx.fillStyle = colors.muted;
+  const label = y => detailed ? formatNumber.format(y) : `${(y / 1000).toFixed(y === end ? 3 : 0)} km`;
+  for (let y = Math.ceil(start / tick) * tick; y < end; y += tick) {
+    if (px(y) < right - 53) ctx.fillText(label(y), px(y), h - 15);
+  }
+  ctx.textAlign = "right";
+  ctx.fillText(label(end), right, h - 15);
+  $("view-label").textContent = `${formatNumber.format(start)}–${formatNumber.format(end)} m`;
+}
+
+function drawChart() {
+  const [ctx, w, h] = surface($("chart"));
+  const left = 45, right = w - 16, top = 11, bottom = h - 25;
+  const time = state?.time ?? history.at(-1)?.time ?? 0;
+  const from = Math.max(0, time - 90), to = from + 90;
+  const peak = Math.max(0, ...history.map(row => Math.max(row.spread, row.lead)));
+  const multiple = 10 ** Math.floor(Math.log10(Math.max(20, peak) / 4));
+  const interval = [1, 2, 2.5, 5, 10].map(value => value * multiple).find(value => 4 * value >= peak && 4 * value >= 20);
+  const px = x => left + (x - from) / (to - from) * (right - left);
+  const py = y => bottom - y / (4 * interval) * (bottom - top);
+  ctx.textBaseline = "middle";
+  ctx.font = mono(10);
+  ctx.fillStyle = colors.muted;
+  ctx.textAlign = "right";
+  for (let i = 0; i <= 4; i++) {
+    const value = i * interval, y = py(value);
+    ctx.fillText(`${Number(value.toPrecision(3))} m`, left - 6, y);
+    ctx.fillStyle = "#293340";
+    ctx.fillRect(left, y, right - left, 1);
+    ctx.fillStyle = colors.muted;
+  }
+  ctx.textAlign = "center";
+  for (let i = 0; i <= 3; i++) {
+    const seconds = from + i * 30;
+    ctx.fillText(timeLabel(seconds).split(".")[0], px(seconds), h - 10);
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left, 0, right - left, bottom + 2);
+  ctx.clip();
+  if (history.length) {
+    const gradient = ctx.createLinearGradient(0, top, 0, bottom);
+    gradient.addColorStop(0, "#c6f36e3a");
+    gradient.addColorStop(1, "#c6f36e05");
+    ctx.beginPath();
+    ctx.moveTo(px(history[0].time), bottom);
+    for (const row of history) ctx.lineTo(px(row.time), py(row.spread));
+    ctx.lineTo(px(history.at(-1).time), bottom);
+    ctx.closePath();
+    ctx.fillStyle = gradient;
+    ctx.fill();
+  }
+  for (const [key, color, dash] of [["lead", colors.blue, [5, 4]], ["spread", colors.lime, []]]) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.65;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    history.forEach((row, i) => ctx[i ? "lineTo" : "moveTo"](px(row.time), py(row[key])));
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function zoom(center) {
+  detailStart = clamp(Math.round(center - 300), 0, track.length - 600);
+  $("strip-mode").value = "detail";
+}
+$("strip").onclick = event => {
+  if (!track || !stripGeometry) return;
+  const { left, right, start, span } = stripGeometry;
+  const x = event.offsetX;
+  if (x >= left && x <= right) zoom(start + (x - left) / (right - left) * span);
+};
+$("strip").onkeydown = event => {
+  if (!track || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  zoom(detailStart + 300 + (event.key === "ArrowLeft" ? -150 : 150));
+};
+
+function nearest(hits, x, y, range) {
+  let match;
+  for (const hit of hits) {
+    const distance = Math.hypot(hit.x - x, hit.y - y);
+    if (distance < range) { match = hit.car; range = distance; }
+  }
+  return match;
+}
+for (const [id, hits] of [["map", mapHits], ["strip", stripHits]]) {
+  const canvas = $(id), tip = $(`${id}-tip`);
+  canvas.onpointermove = event => {
+    const x = event.offsetX, y = event.offsetY;
+    const car = nearest(hits, x, y, 12);
+    if (car) {
+      tip.textContent = `#${car.number} ${car.model}\n${(car.v * 3.6).toFixed(0)} km/h · Lane ${car.x} · ${car.y.toFixed(1)} m\nOvershoots ${car.track_limits_warnings}`;
+    } else if (id === "strip" && stripGeometry && x >= stripGeometry.left && x <= stripGeometry.right) {
+      const { left, right, start, span } = stripGeometry;
+      const distance = start + (x - left) / (right - left) * span;
+      const segment = track.segments.find(s => distance < s.end) ?? track.segments.at(-1);
+      tip.textContent = `${segment.name}\n${distance.toFixed(1)} m`;
+    } else {
+      tip.style.display = "none";
+      return;
+    }
+    tip.style.display = "block";
+    tip.style.left = `${clamp(x + 12, 0, canvas.clientWidth - tip.offsetWidth - 5)}px`;
+    tip.style.top = `${Math.max(4, y - tip.offsetHeight - 7)}px`;
+  };
+  canvas.onpointerleave = () => { tip.style.display = "none"; };
+}
+$("map").onclick = event => {
+  const car = nearest(mapHits, event.offsetX, event.offsetY, 12);
+  if (car) selectCar(car.id);
+};
+
+function render(now) {
+  const cars = [];
+  if (state && track) {
+    const previous = new Map(lastFrame.cars.map(car => [car.id, car]));
+    const blend = clamp((now - receivedAt) * 0.03, 0, 1);
+    for (const car of state.cars) {
+      const old = previous.get(car.id) ?? car;
+      const offset = old.y === car.y ? 0 : wrap(car.y - old.y, track.length);
+      const visualY = offset > 45 ? car.y : wrap(old.y + offset * blend, track.length);
+      const lane = visuals.get(car.id) ?? car.x;
+      const visualX = lane + 0.25 * (car.x - lane);
+      visuals.set(car.id, visualX);
+      cars.push({ ...car, visualY, visualX });
+    }
+    for (const id of visuals.keys()) {
+      if (!state.cars.some(car => car.id === id)) visuals.delete(id);
+    }
+  }
+  drawMap(cars);
+  drawStrip(cars);
+  drawChart();
+  requestAnimationFrame(render);
+}
+connect();
+requestAnimationFrame(render);
+</script>
+</body>
+</html>

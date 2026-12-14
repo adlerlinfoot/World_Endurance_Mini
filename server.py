@@ -1,0 +1,158 @@
+"""Serve the single-file dashboard and a shared simulation over WebSocket."""
+
+import asyncio
+import json
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+
+from sim_core import CAR_LENGTH, DT, MIN_HEADWAY, SEGMENTS, TRACK_LENGTH, WAKE_LENGTH, Simulation
+
+FRAME_INTERVAL = 1 / 30
+INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Configure(Command):
+    type: Literal["configure"]
+    hypercars: Annotated[int, Field(ge=2, le=24)] | None = None
+    gt3: Annotated[int, Field(ge=0, le=30)] | None = None
+    speed: Literal[1, 2, 5, 10] | None = None
+
+
+class Pause(Command):
+    type: Literal["pause"]
+    paused: bool
+
+
+class Reset(Command):
+    type: Literal["reset"]
+
+
+COMMAND = TypeAdapter(Annotated[Configure | Pause | Reset, Field(discriminator="type")])
+TRACK = {
+    "type": "track",
+    "length": TRACK_LENGTH,
+    "car_length": CAR_LENGTH,
+    "headway": MIN_HEADWAY,
+    "wake": WAKE_LENGTH,
+    "segments": [
+        {"name": s.name, "start": s.start, "end": s.end, "kind": s.kind,
+         "radius": s.radius if s.kind == "CORNER" else None, "line": s.line}
+        for s in SEGMENTS
+    ],
+}
+
+
+class Race:
+    def __init__(self):
+        self.sim = Simulation()
+        self.paused = False
+        self.speed = 1
+        self.remainder = 0.0
+        self.updated = asyncio.Event()
+        self.publish()
+
+    def publish(self):
+        self.frame = json.dumps({
+            "type": "state", "paused": self.paused, "speed": self.speed, **self.sim.snapshot(),
+        }, separators=(",", ":"), allow_nan=False)
+        self.updated.set()
+        self.updated = asyncio.Event()
+
+    def command(self, message: Configure | Pause | Reset):
+        if isinstance(message, Configure):
+            if message.hypercars is not None and message.hypercars != self.sim.hypercars:
+                self.sim.reset(message.hypercars, message.gt3)
+                self.remainder = 0
+            elif message.gt3 is not None:
+                self.sim.set_gt3_count(message.gt3)
+            if message.speed is not None:
+                self.speed = message.speed
+        elif isinstance(message, Pause):
+            self.paused = message.paused
+        else:
+            self.sim.reset()
+            self.remainder = 0
+
+    async def run(self):
+        loop = asyncio.get_running_loop()
+        previous = loop.time()
+        deadline = previous + FRAME_INTERVAL
+        while True:
+            await asyncio.sleep(max(0, deadline - loop.time()))
+            now = loop.time()
+            if not self.paused:
+                self.remainder += min(now - previous, 0.25) * self.speed
+                ticks = int(self.remainder / DT)
+                self.sim.step(ticks)
+                self.remainder -= ticks * DT
+            self.publish()
+            previous = now
+            deadline += max(1, int((now - deadline) / FRAME_INTERVAL) + 1) * FRAME_INTERVAL
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.race = Race()
+    runner = asyncio.create_task(app.state.race.run())
+    try:
+        yield
+    finally:
+        runner.cancel()
+        with suppress(asyncio.CancelledError):
+            await runner
+
+
+app = FastAPI(title="World Endurance Mini", lifespan=lifespan)
+
+
+@app.get("/", include_in_schema=False)
+async def dashboard():
+    return FileResponse(INDEX, media_type="text/html")
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(socket: WebSocket):
+    await socket.accept()
+    race: Race = socket.app.state.race
+
+    async def stream():
+        await socket.send_json(TRACK)
+        while True:
+            frame, next_frame = race.frame, race.updated
+            await socket.send_text(frame)
+            await next_frame.wait()
+
+    async def controls():
+        while True:
+            event = await socket.receive()
+            if event["type"] == "websocket.disconnect":
+                return
+            raw = event.get("text")
+            if raw is None or len(raw) > 1024:
+                continue
+            try:
+                race.command(COMMAND.validate_json(raw))
+            except ValidationError:
+                # Malformed commands drop independently of the state stream.
+                continue
+
+    tasks = [asyncio.create_task(stream()), asyncio.create_task(controls())]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    except (WebSocketDisconnect, OSError):
+        pass
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
