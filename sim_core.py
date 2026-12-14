@@ -36,7 +36,6 @@ GRID_STAGGER = 3.0
 GRID_SPEED = 18.0
 GRID_LANE_HOLD = 85.0  # metres past start/finish before changing lanes
 TRACTION_SCRUB = 0.82
-PORSCHE_START = 12150
 PIT_ENTRY = 13280.0
 PIT_SPEED_LINE = 13550.0
 PIT_EXIT = 420.0
@@ -86,6 +85,7 @@ class Segment:
     name: str
     radius: float = inf
     direction: int = 0
+    line: tuple[tuple[float, float], ...] = ()
 
     @property
     def kind(self) -> str:
@@ -94,21 +94,40 @@ class Segment:
 
 RIGHT = 1
 LEFT = -1
+# Distances are measured along the displayed centerline and normalized to the
+# 13,626 m race distance. This keeps geographic bends at their braking markers.
 SEGMENTS = (
-    Segment(0, 1050, "Main Pit Straight & Dunlop Approach"),
-    Segment(1050, 1650, "Dunlop Chicane & Esses", 155, RIGHT),
-    Segment(1650, 2250, "Tertre Rouge", 195, RIGHT),
-    Segment(2250, 4150, "Mulsanne Straight Part 1"),
-    Segment(4150, 4500, "Forza / First Mulsanne Chicane", 88, LEFT),
-    Segment(4500, 6350, "Mulsanne Straight Part 2"),
-    Segment(6350, 6700, "Michelin / Second Mulsanne Chicane", 88, RIGHT),
-    Segment(6700, 8350, "Mulsanne Straight Part 3 (Kink)"),
-    Segment(8350, 8700, "Mulsanne Corner Hairpin", 62, RIGHT),
-    Segment(8700, 10350, "Indianapolis Approach"),
-    Segment(10350, 10950, "Indianapolis & Arnage Complex", 75, RIGHT),
-    Segment(10950, 12150, "Arnage to Porsche Curves Blast"),
-    Segment(PORSCHE_START, 13200, "Porsche Curves", 215, RIGHT),
-    Segment(13200, 13626, "Ford Chicanes onto Main Straight", 68, LEFT),
+    Segment(0, 760, "Main Pit Straight & Dunlop Approach"),
+    Segment(760, 1005, "Dunlop Chicane", 75, LEFT,
+            ((0, 0.6), (0.37, -0.75), (0.64, 0.75), (1, 0.45))),
+    Segment(1005, 1699, "Dunlop Esses", 155, RIGHT,
+            ((0, 0.45), (0.16, -0.45), (0.42, 0.75), (0.72, -0.65), (1, -1))),
+    Segment(1699, 2084, "Tertre Rouge", 195, RIGHT,
+            ((0, -1), (0.64, 0.9), (1, -0.65))),
+    Segment(2084, 4030, "Mulsanne Straight Part 1"),
+    Segment(4030, 4275, "Forza / First Mulsanne Chicane", 88, LEFT,
+            ((0, -0.7), (0.15, 0.65), (0.5, -0.85), (1, 0.65))),
+    Segment(4275, 6005, "Mulsanne Straight Part 2"),
+    Segment(6005, 6249, "Michelin / Second Mulsanne Chicane", 88, RIGHT,
+            ((0, 0.7), (0.15, -0.65), (0.47, 0.85), (1, -0.65))),
+    Segment(6249, 7563, "Mulsanne Straight Part 3 (Kink)"),
+    Segment(7563, 7798, "Mulsanne Corner Hairpin", 62, RIGHT,
+            ((0, -1), (0.35, -0.65), (0.79, 0.9), (1, 0.25))),
+    Segment(7798, 9811, "Indianapolis Approach"),
+    Segment(9811, 9945, "Indianapolis", 90, LEFT,
+            ((0, 0.9), (0.34, -0.8), (1, 0.7))),
+    Segment(9945, 10135, "Indianapolis to Arnage"),
+    Segment(10135, 10205, "Arnage", 54, RIGHT,
+            ((0, -0.8), (0.51, 0.65), (1, 0.3))),
+    Segment(10205, 11471, "Arnage to Porsche Curves Blast"),
+    Segment(11471, 13194, "Porsche Curves", 215, RIGHT, (
+        (0, -0.8), (0.07, 0.68), (0.29, -0.7), (0.47, 0.7),
+        (0.58, -0.65), (0.82, 0.5), (1, 0.65),
+    )),
+    Segment(13194, 13626, "Ford Chicanes onto Main Straight", 68, LEFT, (
+        (0, 0.65), (0.17, -0.7), (0.29, 0.65), (0.51, -0.65),
+        (0.66, 0.65), (1, -0.25),
+    )),
 )
 ENDS = np.array([segment.end for segment in SEGMENTS])
 STARTS = np.array([segment.start for segment in SEGMENTS])
@@ -117,6 +136,31 @@ DIRECTIONS = np.array([segment.direction for segment in SEGMENTS])
 IS_CORNER = np.isfinite(RADII)
 CORNER_STARTS = STARTS[IS_CORNER]
 CORNER_RADII = RADII[IS_CORNER]
+PORSCHE_START = next(s.start for s in SEGMENTS if s.name == "Porsche Curves")
+
+
+def _line_profiles():
+    # Ease onto and off each straight so consecutive line profiles meet.
+    corners = [
+        s.line or ((0, -s.direction), (0.5, s.direction), (1, -s.direction))
+        for s in SEGMENTS
+    ]
+    profiles = []
+    for i, segment in enumerate(SEGMENTS):
+        if IS_CORNER[i]:
+            profiles.append(corners[i])
+            continue
+        before = corners[i - 1][-1][1]
+        after = corners[(i + 1) % len(SEGMENTS)][0][1]
+        blend = min(0.49, 95 / (segment.end - segment.start))
+        profiles.append(((0, before), (blend, 0), (1 - blend, 0), (1, after)))
+
+    size = max(map(len, profiles))
+    return np.array([line + (line[-1],) * (size - len(line)) for line in profiles])
+
+
+LINE_PROFILES = _line_profiles()
+LINE_ENTRY = LINE_PROFILES[:, 0, 1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,8 +177,8 @@ class CarClass:
 CLASSES = {
     # Race targets leave margin below the traction threshold through the
     # modeled corner complexes. The fast Porsche sweepers carry more speed.
-    "HY": CarClass(95.0, 10.5, 28.0, 27.5, 0.857, 0.958, 13.5),
-    "GT3": CarClass(80.5, 7.2, 19.5, 19.0, 0.94, 0.937, 15.5),
+    "HY": CarClass(95.0, 10.5, 28.0, 27.5, 0.833, 0.958, 13.5),
+    "GT3": CarClass(80.5, 7.2, 19.5, 19.0, 0.933, 0.937, 15.5),
 }
 
 # Model, number and two main livery colours. The roster spans multiple seasons.
@@ -170,7 +214,15 @@ def sector_at(y):
     y = np.asarray(y) % TRACK_LENGTH
     index = np.searchsorted(ENDS, y, side="right")
     fraction = (y - STARTS[index]) / (ENDS[index] - STARTS[index])
-    return index, -DIRECTIONS[index] * np.cos(2 * np.pi * fraction)
+    profile = LINE_PROFILES[index]
+    left = np.sum(profile[..., 0] <= fraction[..., None], axis=-1) - 1
+    rows = np.arange(left.size)
+    points = profile.reshape(left.size, profile.shape[-2], 2)
+    start, from_x = points[rows, left.ravel()].T
+    end, to_x = points[rows, left.ravel() + 1].T
+    t = (fraction.ravel() - start) / (end - start)
+    line = from_x + (to_x - from_x) * (0.5 - 0.5 * np.cos(np.pi * t))
+    return index, line.reshape(y.shape)
 
 
 def apex_scalar(x, ideal, is_corner):
@@ -421,13 +473,12 @@ class Simulation:
     def _plan_steering(self, y, segment, gaps, preferred, released):
         rows = np.arange(len(self.x))
         next_segment = (segment + 1) % len(SEGMENTS)
-        next_entry = -DIRECTIONS[next_segment]
+        next_entry = LINE_ENTRY[next_segment]
         entry_distance = (STARTS[next_segment] - y) % TRACK_LENGTH
         entry_time = np.abs(self.x - next_entry) / MAX_LAT_RATE + DT
         lining_up = IS_CORNER[next_segment] & (entry_distance <= self.speed * entry_time)
 
-        _, next_ideal = sector_at(y + self.speed * DT)
-        racing_target = np.where(lining_up, next_entry, next_ideal)
+        _, racing_target = sector_at(y + self.speed * DT)
         self.pushing &= np.abs(self.target_x - self.x) > 1e-9
         can_pass = released & ~IS_CORNER[segment] & ~lining_up & ~self.pushing
         can_pass &= np.abs(self.x) <= ON_TRACK_LIMIT

@@ -8,7 +8,7 @@ from sim_core import (
     BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, DT, LANE_LIMIT, LOOKAHEAD,
     MAX_LAT_RATE, MIN_HEADWAY, ON_TRACK_LIMIT, PIT_ENTRY, PIT_EXIT, PIT_EXIT_HOLD, PIT_LIMIT,
     PIT_MERGE_X, PIT_SPEED_LINE,
-    TRACK_LENGTH,
+    SEGMENTS, TRACK_LENGTH,
     TRACTION_SCRUB, TIRE_SERVICE_SECONDS, PitPhase, Simulation, apex_scalar, braking_target,
     lateral_overlap, mass_scalar, sector_at, thermal_grip, tire_scalar, wear_grip,
 )
@@ -113,9 +113,17 @@ class SimulationTests(unittest.TestCase):
             self.assert_headway(sim)
 
     def test_cosine_apex_and_surface_geometry(self):
-        np.testing.assert_allclose(sector_at(np.array([1050, 1200, 1350, 1500]))[1],
-                                   [-1.0, 0.0, 1.0, 0.0], atol=1e-12)
-        self.assertEqual(sector_at(4150)[1], 1.0)
+        hairpin = next(s for s in SEGMENTS if s.name == "Mulsanne Corner Hairpin")
+        span = hairpin.end - hairpin.start
+        sample = hairpin.start + span * np.array([0.35, 0.57, 0.79])
+        np.testing.assert_allclose(sector_at(sample)[1], [-0.65, 0.125, 0.9], atol=1e-12)
+        _, line = sector_at(np.array([9860, 10170]))
+        self.assertLess(line[0], -0.7)
+        self.assertGreater(line[1], 0.6)
+        boundaries = np.array([s.start for s in SEGMENTS])
+        _, before = sector_at(boundaries - 1e-4)
+        _, after = sector_at(boundaries + 1e-4)
+        np.testing.assert_allclose(before, after, atol=1e-6)
         np.testing.assert_allclose(
             apex_scalar(np.array([-1.15, 1.151, 0.5, 1.0]), np.array([1.0, 0.0, 0.0, 0.0]), True),
             [0.74, 0.52, 0.935, 0.87],
@@ -125,11 +133,12 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(LOOKAHEAD, 175)
         self.assertEqual((CLASSES["HY"].acceleration, CLASSES["HY"].braking), (10.5, 28))
         self.assertEqual((CLASSES["GT3"].acceleration, CLASSES["GT3"].braking), (7.2, 19.5))
-        y = np.array([8160.0, 8168.0, 8210.0])
+        hairpin = next(s for s in SEGMENTS if s.name == "Mulsanne Corner Hairpin")
+        y = hairpin.start - np.array([190.0, 182.0, 140.0])
         speed = np.array([95.0, 105.0, 95.0])
         cap = braking_target(y, speed, np.full(3, 27.5), np.full(3, 28.0))
         self.assertTrue(np.isinf(cap[0]))
-        expected = np.sqrt(27.5 * 62 + 2 * BRAKING_EFFICIENCY * 28 * (8350 - y[1:] - speed[1:] * DT))
+        expected = np.sqrt(27.5 * 62 + 2 * BRAKING_EFFICIENCY * 28 * (hairpin.start - y[1:] - speed[1:] * DT))
         np.testing.assert_allclose(cap[1:], expected)
 
     def test_clean_air_race_pace_for_both_classes(self):
@@ -212,7 +221,8 @@ class SimulationTests(unittest.TestCase):
 
     def test_an_overcommitted_pass_can_still_trigger_traction_loss(self):
         sim = Simulation(2, 0)
-        sim.progress[:] = [8351, 8365]
+        hairpin = next(s for s in SEGMENTS if s.name == "Mulsanne Corner Hairpin")
+        sim.progress[:] = [hairpin.start + 1, hairpin.start + 15]
         sim.speed[0] = sim.integrated_speed[0] = 65
         sim.x[0] = -0.5
         sim.pass_leader[0] = 1

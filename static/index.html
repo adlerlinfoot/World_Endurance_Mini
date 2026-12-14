@@ -289,7 +289,7 @@ const colors = {
   lime: "#c6f36e", blue: "#72d6f7", orange: "#ffa15f",
   corner: "#eea560", porsche: "#f57558", muted: "#92a3b6",
 };
-const trackColor = segment => segment.start === 12150 ? colors.porsche : colors.corner;
+const trackColor = segment => segment.name === "Porsche Curves" ? colors.porsche : colors.corner;
 const classColor = car => car.class === "HY" ? colors.lime : colors.orange;
 const percent = (value, digits = 0) => `${(100 * value).toFixed(digits)}%`;
 const mono = size => `${size}px "Cascadia Mono", Consolas, monospace`;
@@ -305,7 +305,7 @@ let track, state, receivedAt = 0, socket, selectedCar, hoveredCar, lastTableAt =
 let detailStart = -450;
 let leaderboardClass = "HY";
 const frames = [];
-const RENDER_DELAY = 70;
+const RENDER_DELAY = 110;
 const history = [];
 const pending = new Map();
 const controls = [
@@ -339,11 +339,10 @@ function connect() {
       history.length = 0;
       lastTableAt = -Infinity;
     }
+    if (state && (data.speed !== state.speed || data.paused !== state.paused)) frames.length = 0;
     state = data;
     receivedAt = performance.now();
-    frames.push({ at: receivedAt, leader: data.leader_id, cars: new Map(data.cars.map(car => [car.id, car])) });
-    // Bound the buffer even while requestAnimationFrame is paused in a hidden tab.
-    if (frames.length > 12) frames.shift();
+    bufferFrame(data, receivedAt);
     if (!history.length || data.time >= history.at(-1).time + 0.5) {
       history.push({ time: data.time, spread: data.gap_std, lead: data.p1_p2_gap });
       while (history.length > 1 && history[1].time < data.time - 90) history.shift();
@@ -359,6 +358,27 @@ function connect() {
     pending.clear();
     setTimeout(connect, 1000);
   };
+}
+
+function bufferFrame(data, received) {
+  const previous = frames.at(-1);
+  const frame = { time: data.time, at: received, leader: data.leader_id,
+    cars: new Map(data.cars.map(car => [car.id, car])) };
+  if (previous?.time === frame.time) {
+    // A 30 Hz WebSocket can publish the same 20 Hz physics step twice.
+    // Preserve its time on the render timeline, including during a pause.
+    frame.at = previous.at;
+    frames[frames.length - 1] = frame;
+    return;
+  }
+  if (previous) {
+    const expected = previous.at + 1000 * (frame.time - previous.time) / data.speed;
+    const drift = received - expected;
+    if (Math.abs(drift) > RENDER_DELAY) frames.length = 0;
+    else frame.at = expected + 0.04 * drift;
+  }
+  frames.push(frame);
+  if (frames.length > 12) frames.shift();
 }
 
 function updateTelemetry() {
@@ -482,7 +502,7 @@ function selectCar(id) {
 // North-up centerline derived from OpenStreetMap relation 2126739 (version 32),
 // © OpenStreetMap contributors, ODbL: https://www.openstreetmap.org/copyright
 // Local metric projection, simplified to 3 m with the landmark nodes retained.
-// The modeled distances are mapped to those landmarks by section arc length.
+// The centerline uses one arc-length scale across the full lap.
 const LE_MANS_WAYPOINTS = [
   // 0 m · Start/finish and Main Pit Straight
   [0.2844, 0.2830],
@@ -532,7 +552,6 @@ const LE_MANS_WAYPOINTS = [
   [0.2918, 0.3295], [0.2888, 0.3153], [0.2874, 0.3138], [0.2845, 0.3128],
   [0.2835, 0.3115],
 ];
-const SEGMENT_WAYPOINTS = [0, 1, 22, 27, 32, 38, 39, 46, 49, 53, 61, 66, 71, 93, 102];
 const MAP_UNITS = 600;
 const MAP_ROTATION = 285 * Math.PI / 180;
 
@@ -628,27 +647,30 @@ function buildMap() {
   let roadDistance = 0;
   circuitPath = new Path2D();
   circuitPath.moveTo(...knots[0]);
-  for (const [index, segment] of track.segments.entries()) {
-    const first = SEGMENT_WAYPOINTS[index], last = SEGMENT_WAYPOINTS[index + 1];
-    const section = roadCurves.slice(first, last);
-    const sectionLength = section.reduce((sum, { length }) => sum + length, 0);
+  for (const { curve, length } of roadCurves) {
+    roadStations.push(roadDistance);
+    roadDistance += length;
+    appendCurve(circuitPath, curve);
+  }
+  roadStations.push(roadDistance);
+  circuitPath.closePath();
+  const metersPerUnit = track.length / roadDistance;
+  for (const [i, along] of roadStations.entries()) {
+    mapStations.push([along * metersPerUnit, ...knots[i % knots.length]]);
+  }
+  for (const { start, end, kind } of track.segments) {
+    if (kind !== "CORNER") {
+      mapSections.push(null);
+      continue;
+    }
     const path = new Path2D();
-    path.moveTo(...knots[first]);
-    let along = 0;
-    for (const [offset, { curve, length }] of section.entries()) {
-      const distance = mix(segment.start, segment.end, along / sectionLength);
-      mapStations.push([distance, ...knots[first + offset]]);
-      roadStations.push(roadDistance);
-      roadDistance += length;
-      appendCurve(path, curve);
-      appendCurve(circuitPath, curve);
-      along += length;
+    const samples = Math.ceil((end - start) / 3);
+    for (let i = 0; i <= samples; i++) {
+      const [x, y] = pointAt(mix(start, end, i / samples));
+      path[i ? "lineTo" : "moveTo"](x, y);
     }
     mapSections.push(path);
   }
-  mapStations.push([track.length, ...knots[0]]);
-  roadStations.push(roadDistance);
-  circuitPath.closePath();
   apexCurbs = findApexCurbs();
   const { entry, exit, x, merge_x } = track.pit;
   pitGuide = [[entry, merge_x], [entry + 65, x], [track.length + exit, x], [track.length + exit + 5, merge_x]];
@@ -689,13 +711,12 @@ function curveParameter(arc, target) {
 }
 
 function pointAt(distance) {
-  const y = wrap(distance, track.length);
-  const i = intervalAt(y, roadCurves.length, index => mapStations[index][0]);
-  const span = mapStations[i + 1][0] - mapStations[i][0];
-  const { curve, arc, length } = roadCurves[i];
-  const along = (y - mapStations[i][0]) * length / span;
-  const t = curveParameter(arc, along);
-  return [...cubicPoint(curve, t), cubicHeading(curve, t), length / span, roadStations[i] + along];
+  const unitsPerMeter = roadStations.at(-1) / track.length;
+  const along = wrap(distance, track.length) * unitsPerMeter;
+  const i = intervalAt(along, roadCurves.length, index => roadStations[index]);
+  const { curve, arc } = roadCurves[i];
+  const t = curveParameter(arc, along - roadStations[i]);
+  return [...cubicPoint(curve, t), cubicHeading(curve, t), along];
 }
 
 function pointAlongRoad(distance) {
@@ -805,15 +826,14 @@ function drawClearance(ctx, car, project, lineWidth) {
 const focused = car => car.id === selectedCar || car.id === hoveredCar;
 
 function mapPosition(distance, lane, view) {
-  const [x, y, heading, unitsPerMeter, along] = pointAt(distance);
-  if (!lane) return [x, y, heading, unitsPerMeter * view.scale];
+  const [x, y, heading, along] = pointAt(distance);
+  if (!lane) return [x, y, heading];
   // Measure the normal over a fixed length of drawn road so it cannot jump
   // where the ratio of map distance to simulation distance changes.
   const [ax, ay] = pointAlongRoad(along - 5), [bx, by] = pointAlongRoad(along + 5);
   const normalHeading = Math.atan2(by - ay, bx - ax);
   const offset = lane * view.laneWidth / view.scale;
-  return [x - Math.sin(normalHeading) * offset, y + Math.cos(normalHeading) * offset, heading,
-    unitsPerMeter * view.scale];
+  return [x - Math.sin(normalHeading) * offset, y + Math.cos(normalHeading) * offset, heading];
 }
 
 function pitGeometry(view) {
@@ -832,10 +852,10 @@ function pitGeometry(view) {
   const branchHeading = ah + 1.55;
   const approach = directedCurve([ax, ay], [sx, sy], branchHeading, straightHeading);
   // Follow the branch into the infield before straightening toward the boxes.
-  const branchHandle = 0.78 * Math.hypot(sx - ax, sy - ay);
+  const branchHandle = 0.82 * Math.hypot(sx - ax, sy - ay);
   approach[1] = [ax + branchHandle * Math.cos(branchHeading), ay + branchHandle * Math.sin(branchHeading)];
-  const straightStart = pointAt(speed_line)[4];
-  const straightLength = wrap(pointAt(taper)[4] - straightStart, roadStations.at(-1));
+  const straightStart = pointAt(speed_line)[3];
+  const straightLength = wrap(pointAt(taper)[3] - straightStart, roadStations.at(-1));
   return {
     entry, speedLine: speed_line, taper, end, edgeLane, straightStart, straightLength, straightHeading,
     laneWidth: 0.78 * view.laneWidth / view.scale,
@@ -859,7 +879,7 @@ function pitPointAt(station, view) {
   // Keep the station spacing through start/finish and share the exact same
   // centerline between the painted fast lane and cars driving through it.
   const [ax, ay] = straight[0], [bx, by] = straight[1];
-  const along = wrap(pointAt(station)[4] - straightStart, roadStations.at(-1));
+  const along = wrap(pointAt(station)[3] - straightStart, roadStations.at(-1));
   const t = clamp(along / straightLength, 0, 1);
   return [mix(ax, bx, t), mix(ay, by, t), straightHeading];
 }
@@ -920,11 +940,11 @@ function mapCarPosition(car, view, distance = car.visualY, lateral = car.x) {
   const offset = (lateral - lane) * laneScale;
   const turn = Math.atan2(Math.sin(heading - road[2]), Math.cos(heading - road[2]));
   return [mix(road[0], x - Math.sin(heading) * offset, weight),
-    mix(road[1], y + Math.cos(heading) * offset, weight), road[2] + turn * weight, road[3]];
+    mix(road[1], y + Math.cos(heading) * offset, weight), road[2] + turn * weight];
 }
 
-function carHeading(car, tangent, pixelsPerMeter, view) {
-  return tangent + Math.atan2(car.vx * view.laneWidth, Math.max(car.v * pixelsPerMeter, 20));
+function carHeading(car, tangent) {
+  return tangent + Math.atan2(car.vx * track.lane_width, Math.max(car.v, 12));
 }
 
 function courseView(previous, scale, minLaneWidth, maxLaneWidth) {
@@ -989,7 +1009,7 @@ function drawCircuit(ctx, view) {
     if (segment.kind !== "CORNER") continue;
     ctx.lineCap = "butt";
     ctx.lineWidth = asphalt;
-    ctx.strokeStyle = segment.start === 12150 ? "#884333" : "#694a36";
+    ctx.strokeStyle = segment.name === "Porsche Curves" ? "#884333" : "#694a36";
     ctx.stroke(mapSections[i]);
     ctx.lineWidth = 1 / view.scale;
     ctx.strokeStyle = trackColor(segment);
@@ -1106,8 +1126,8 @@ function drawMap(cars, leader) {
   );
   const spriteWidth = Math.min(spriteSize, view.laneWidth * track.car_width / (mapScale * track.lane_width * 7.4));
   for (const car of cars) {
-    const [x, y, tangent, pixelsPerMeter] = mapCarPosition(car, view);
-    sprite(ctx, car, x, y, carHeading(car, tangent, pixelsPerMeter, view), spriteSize, spriteWidth);
+    const [x, y, tangent] = mapCarPosition(car, view);
+    sprite(ctx, car, x, y, carHeading(car, tangent), spriteSize, spriteWidth);
     drawServiceRing(ctx, car, x, y, mapScale, 5.5);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
   }
@@ -1136,7 +1156,7 @@ function drawLeaderCamera(cars, leader) {
   // Keep the overview's orientation and pan the crop around the leader.
   const zoom = Math.min(w, h) / 58;
   const view = leaderView = courseView(leaderView, zoom, 6);
-  const [leadX, leadY, tangent, pixelsPerMeter] = mapCarPosition(leader, view);
+  const [leadX, leadY, tangent] = mapCarPosition(leader, view);
   ctx.save();
   ctx.translate(w / 2, h / 2);
   ctx.scale(zoom, zoom);
@@ -1146,10 +1166,10 @@ function drawLeaderCamera(cars, leader) {
 
   const spriteSize = 0.13 * track.car_scale * view.laneWidth / zoom;
   for (const car of cars) {
-    const [x, y, heading, speedScale] = car.id === leader.id
-      ? [leadX, leadY, tangent, pixelsPerMeter] : mapCarPosition(car, view);
+    const [x, y, heading] = car.id === leader.id
+      ? [leadX, leadY, tangent] : mapCarPosition(car, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
-    sprite(ctx, car, x, y, carHeading(car, heading, speedScale, view), spriteSize, spriteSize * 0.63);
+    sprite(ctx, car, x, y, carHeading(car, heading), spriteSize, spriteSize * 0.63);
     drawServiceRing(ctx, car, x, y, zoom, 8);
   }
   ctx.restore();
@@ -1394,6 +1414,9 @@ function interpolatedFrame(now) {
     return {
       ...car,
       visualY: offset > track.length / 2 ? next.y : wrap(old.y + offset * blend, track.length),
+      x: mix(old.x, next.x, blend),
+      v: mix(old.v, next.v, blend),
+      vx: mix(old.vx, next.vx, blend),
     };
   });
   return { cars, leader: cars.find(car => car.id === sample.leader) };
