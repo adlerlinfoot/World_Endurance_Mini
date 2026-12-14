@@ -1351,7 +1351,7 @@ function drawLeaderCamera(cars, leader) {
   if (!leader || w <= 0 || h <= 0) return;
 
   // Keep the overview's orientation and pan the crop around the leader.
-  const zoom = Math.min(w, h) / 29;
+  const zoom = 3 * Math.min(w, h) / 58;
   const view = leaderView = courseView(leaderView, zoom, 6);
   const [leadX, leadY, tangent] = mapCarPosition(leader, view);
   ctx.save();
