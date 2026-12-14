@@ -817,22 +817,51 @@ function mapPosition(distance, lane, view) {
 }
 
 function pitGeometry(view) {
-  const { entry, speed_line, exit, x, merge_x } = track.pit;
+  const { entry, speed_line, exit } = track.pit;
   const end = track.length + exit;
-  const taper = end - 60;
+  const taper = end - 300;
   const edgeLane = view.roadWidth / (2 * view.laneWidth);
-  const [ax, ay, ah] = mapPosition(entry, merge_x, view);
-  // From the speed line through the stalls, use the pit straight's own normal.
-  const [sx, sy, heading] = mapPosition(speed_line, x, view);
-  const [tx, ty] = mapPosition(taper, x, view);
+  const infieldLane = edgeLane + 2.75;
+  const [ax, ay, ah] = mapPosition(entry, edgeLane, view);
+  // Leave space between Ford's apexes and the pit road, independent of the
+  // close lateral coordinates used by the 1D collision model.
+  const [sx, sy] = mapPosition(speed_line, infieldLane, view);
+  const [tx, ty] = mapPosition(taper, infieldLane - 0.55, view);
   const [ex, ey, eh] = mapPosition(end, edgeLane, view);
   const straightHeading = Math.atan2(ty - sy, tx - sx);
+  const branchHeading = ah + 1.55;
+  const approach = directedCurve([ax, ay], [sx, sy], branchHeading, straightHeading);
+  // Follow the branch into the infield before straightening toward the boxes.
+  const branchHandle = 0.78 * Math.hypot(sx - ax, sy - ay);
+  approach[1] = [ax + branchHandle * Math.cos(branchHeading), ay + branchHandle * Math.sin(branchHeading)];
+  const straightStart = pointAt(speed_line)[4];
+  const straightLength = wrap(pointAt(taper)[4] - straightStart, roadStations.at(-1));
   return {
-    entry, speedLine: speed_line, taper, end, edgeLane,
-    approach: directedCurve([ax, ay], [sx, sy], ah, straightHeading),
+    entry, speedLine: speed_line, taper, end, edgeLane, straightStart, straightLength, straightHeading,
+    laneWidth: 0.78 * view.laneWidth / view.scale,
+    approach,
     straight: [[sx, sy], [tx, ty]],
     merge: directedCurve([tx, ty], [ex, ey], straightHeading, eh),
   };
+}
+
+function pitPointAt(station, view) {
+  const { approach, straight, merge, entry, speedLine, taper, end, straightStart, straightLength, straightHeading } = view.pit;
+  if (station < speedLine) {
+    const t = (station - entry) / (speedLine - entry);
+    return [...cubicPoint(approach, t), cubicHeading(approach, t)];
+  }
+  if (station > taper) {
+    const t = (station - taper) / (end - taper);
+    return [...cubicPoint(merge, t), cubicHeading(merge, t)];
+  }
+
+  // Keep the station spacing through start/finish and share the exact same
+  // centerline between the painted fast lane and cars driving through it.
+  const [ax, ay] = straight[0], [bx, by] = straight[1];
+  const along = wrap(pointAt(station)[4] - straightStart, roadStations.at(-1));
+  const t = clamp(along / straightLength, 0, 1);
+  return [mix(ax, bx, t), mix(ay, by, t), straightHeading];
 }
 
 const smoothStep = t => {
@@ -840,44 +869,58 @@ const smoothStep = t => {
   return f * f * (3 - 2 * f);
 };
 
+function pitCrossSection(station, pit) {
+  const fast = pit.laneWidth * smoothStep((station - pit.entry) / 80) * smoothStep((pit.end - station) / 80);
+  const service = pit.laneWidth * smoothStep((station - pit.speedLine + 65) / 65)
+    * smoothStep((pit.end - station) / 105);
+  return [-fast / 2, fast / 2, fast / 2 + service, fast / 2 + 2 * service];
+}
+
+function pitRoadSurfaces(view) {
+  const { entry, end } = view.pit;
+  const edges = [[], [], [], []];
+  const steps = Math.ceil((end - entry) / 4);
+  for (let i = 0; i <= steps; i++) {
+    const station = mix(entry, end, i / steps);
+    const [x, y, heading] = pitPointAt(station, view);
+    const nx = -Math.sin(heading), ny = Math.cos(heading);
+    for (const [j, offset] of pitCrossSection(station, view.pit).entries()) {
+      edges[j].push([x + offset * nx, y + offset * ny]);
+    }
+  }
+
+  return edges.slice(0, -1).map((edge, i) => {
+    const path = new Path2D();
+    path.moveTo(...edge[0]);
+    for (const point of edge.slice(1)) path.lineTo(...point);
+    for (const point of edges[i + 1].slice().reverse()) path.lineTo(...point);
+    path.closePath();
+    return path;
+  });
+}
+
 function mapCarPosition(car, view, distance = car.visualY, lateral = car.x) {
   const road = mapPosition(distance, lateral, view);
   if (car.pit_phase === "race") return road;
-  const { entry, speedLine, taper, end, edgeLane, approach, straight, merge } = view.pit;
-  const { x: pitX, merge_x: mergeX } = track.pit;
+  const { entry, end, edgeLane } = view.pit;
+  const { x: pitX, box_x: boxX, merge_x: mergeX } = track.pit;
   const station = entry + wrap(distance - entry, track.length);
   if (station > end) {
     if (car.pit_phase !== "merge" && car.pit_phase !== "exit") return road;
-    // End the painted lane at the asphalt edge. The cars then steer from
-    // that edge onto the inside lane at the rate set by the simulation.
     const remaining = clamp((car.x - mergeX) / (pitX - mergeX), 0, 1);
     return mapPosition(distance, lateral + (edgeLane - pitX) * remaining, view);
   }
 
-  let point, heading, weight = 1, lane = pitX;
-  if (station < speedLine) {
-    const t = (station - entry) / (speedLine - entry);
-    point = cubicPoint(approach, t);
-    heading = cubicHeading(approach, t);
-    weight = smoothStep((station - entry) / 65);
-    lane = mix(mergeX, pitX, weight);
-  } else if (station <= taper) {
-    // Preserve the road's station spacing through the boxes on the straight.
-    const [ax, ay] = straight[0], [bx, by] = straight[1];
-    const dx = bx - ax, dy = by - ay;
-    const [x, y] = mapPosition(station, pitX, view);
-    const t = clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1);
-    point = [mix(ax, bx, t), mix(ay, by, t)];
-    heading = Math.atan2(dy, dx);
-  } else {
-    const t = (station - taper) / (end - taper);
-    point = cubicPoint(merge, t);
-    heading = cubicHeading(merge, t);
-  }
-  const offset = (lateral - lane) * view.laneWidth / view.scale;
+  const [x, y, heading] = pitPointAt(station, view);
+  const weight = smoothStep((station - entry) / 65);
+  const lane = mix(mergeX, pitX, weight);
+  const edges = pitCrossSection(station, view.pit);
+  const bayCenter = (edges[2] + edges[3]) / 2;
+  const laneScale = lateral > pitX ? bayCenter / (boxX - pitX) : view.laneWidth / view.scale;
+  const offset = (lateral - lane) * laneScale;
   const turn = Math.atan2(Math.sin(heading - road[2]), Math.cos(heading - road[2]));
-  return [mix(road[0], point[0] - Math.sin(heading) * offset, weight),
-    mix(road[1], point[1] + Math.cos(heading) * offset, weight), road[2] + turn * weight, road[3]];
+  return [mix(road[0], x - Math.sin(heading) * offset, weight),
+    mix(road[1], y + Math.cos(heading) * offset, weight), road[2] + turn * weight, road[3]];
 }
 
 function carHeading(car, tangent, pixelsPerMeter, view) {
@@ -888,12 +931,7 @@ function courseView(previous, scale, minLaneWidth, maxLaneWidth) {
   if (previous?.scale === scale) return previous;
   const view = mapView(scale, minLaneWidth, maxLaneWidth);
   view.pit = pitGeometry(view);
-  const { approach, straight, merge } = view.pit;
-  view.pitPath = new Path2D();
-  view.pitPath.moveTo(...approach[0]);
-  appendCurve(view.pitPath, approach);
-  view.pitPath.lineTo(...straight[1]);
-  appendCurve(view.pitPath, merge);
+  view.pitSurfaces = pitRoadSurfaces(view);
 
   const curbWidth = Math.max(2.2, 0.28 * view.laneWidth);
   // Let the asphalt mask the portion of each stripe that crosses the edge.
@@ -919,6 +957,15 @@ function drawCircuit(ctx, view) {
   const asphalt = view.roadWidth / view.scale;
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
+  // Draw the pit road below the racing surface at the entry and exit joins.
+  for (const [i, fill] of ["#28617a", "#234552", "#304a54"].entries()) {
+    const path = view.pitSurfaces[i];
+    ctx.fillStyle = fill;
+    ctx.fill(path);
+    ctx.strokeStyle = i === 0 ? "#77cde2" : "#6295a3";
+    ctx.lineWidth = 0.65 / view.scale;
+    ctx.stroke(path);
+  }
   // Draw the loop as one path for uninterrupted circuit edges.
   for (const [width, color] of [
     [asphalt + 4 / view.scale, "#0a1017"], [asphalt + 2 / view.scale, "#566678"],
@@ -961,14 +1008,6 @@ function drawCircuit(ctx, view) {
     }
   }
   ctx.restore();
-  ctx.lineCap = "round";
-  const pitWidth = Math.max(0.85, 0.16 * view.laneWidth);
-  ctx.lineWidth = (pitWidth + 1) / view.scale;
-  ctx.strokeStyle = "#174354";
-  ctx.stroke(view.pitPath);
-  ctx.lineWidth = pitWidth / view.scale;
-  ctx.strokeStyle = colors.blue;
-  ctx.stroke(view.pitPath);
 }
 
 function drawSlipstream(ctx, cars, view) {
