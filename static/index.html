@@ -567,42 +567,91 @@ const mapBounds = [0, 1].map(axis => {
 });
 const mapSections = [];
 const mapStations = [];
-let centerline = [], pitGuide = [], pitSamples = [], apexCurbs = [];
-let mapScale, mapX, mapY;
+const roadStations = [];
+let circuitPath, pitGuide = [], apexCurbs = [];
+let mapScale, mapX, mapY, overviewView, leaderView;
+
+const mix = (a, b, fraction) => a + (b - a) * fraction;
+
+function cubicPoint([a, b, c, d], t) {
+  const u = 1 - t;
+  return a.map((value, axis) => u ** 3 * value + 3 * u ** 2 * t * b[axis]
+    + 3 * u * t ** 2 * c[axis] + t ** 3 * d[axis]);
+}
+
+function cubicHeading([a, b, c, d], t) {
+  const u = 1 - t;
+  const [dx, dy] = a.map((value, axis) => u ** 2 * (b[axis] - value)
+    + 2 * u * t * (c[axis] - b[axis]) + t ** 2 * (d[axis] - c[axis]));
+  return Math.atan2(dy, dx);
+}
+
+function appendCurve(path, [, b, c, d]) {
+  path.bezierCurveTo(...b, ...c, ...d);
+}
+
+function directedCurve(start, end, startHeading, endHeading, maxOffset = Infinity) {
+  const dx = end[0] - start[0], dy = end[1] - start[1];
+  const chord = Math.hypot(dx, dy), heading = Math.atan2(dy, dx);
+  const handle = angle => Math.min(chord / 3, maxOffset / Math.max(1e-8, Math.abs(Math.sin(angle - heading))));
+  const a = handle(startHeading), b = handle(endHeading);
+  return [start, [start[0] + a * Math.cos(startHeading), start[1] + a * Math.sin(startHeading)],
+    [end[0] - b * Math.cos(endHeading), end[1] - b * Math.sin(endHeading)], end];
+}
+
+const knotHeadings = knots.map(([x, y], i) => {
+  const a = knots[(i + knots.length - 1) % knots.length], b = knots[(i + 1) % knots.length];
+  const inAngle = Math.atan2(y - a[1], x - a[0]), outAngle = Math.atan2(b[1] - y, b[0] - x);
+  return Math.atan2(Math.sin(inAngle) + Math.sin(outAngle), Math.cos(inAngle) + Math.cos(outAngle));
+});
+const ARC_STEPS = 24;
+const roadCurves = knots.map((start, i) => {
+  const next = (i + 1) % knots.length;
+  // Limit how far the tangent handles can pull the line away from a mapped
+  // straight, even where a long straight meets a closely sampled chicane.
+  const curve = directedCurve(start, knots[next], knotHeadings[i], knotHeadings[next], 0.5);
+  const arc = [0];
+  let previous = start;
+  for (let j = 1; j <= ARC_STEPS; j++) {
+    const point = cubicPoint(curve, j / ARC_STEPS);
+    arc.push(arc.at(-1) + Math.hypot(point[0] - previous[0], point[1] - previous[1]));
+    previous = point;
+  }
+  return { curve, arc, length: arc.at(-1) };
+});
 
 function buildMap() {
+  overviewView = leaderView = undefined;
   mapSections.length = 0;
   mapStations.length = 0;
+  roadStations.length = 0;
+  let roadDistance = 0;
+  circuitPath = new Path2D();
+  circuitPath.moveTo(...knots[0]);
   for (const [index, segment] of track.segments.entries()) {
     const first = SEGMENT_WAYPOINTS[index], last = SEGMENT_WAYPOINTS[index + 1];
-    const points = Array.from({ length: last - first + 1 }, (_, offset) => knots[(first + offset) % knots.length]);
-    const lengths = [0];
-    for (let i = 1; i < points.length; i++) {
-      const [x, y] = points[i], [a, b] = points[i - 1];
-      lengths.push(lengths.at(-1) + Math.hypot(x - a, y - b));
+    const section = roadCurves.slice(first, last);
+    const sectionLength = section.reduce((sum, { length }) => sum + length, 0);
+    const path = new Path2D();
+    path.moveTo(...knots[first]);
+    let along = 0;
+    for (const [offset, { curve, length }] of section.entries()) {
+      const distance = mix(segment.start, segment.end, along / sectionLength);
+      mapStations.push([distance, ...knots[first + offset]]);
+      roadStations.push(roadDistance);
+      roadDistance += length;
+      appendCurve(path, curve);
+      appendCurve(circuitPath, curve);
+      along += length;
     }
-    // Register the mapped landmarks to the simulation's sector boundaries.
-    for (let i = 0; i < points.length - 1; i++) {
-      const distance = segment.start + (segment.end - segment.start) * lengths[i] / lengths.at(-1);
-      mapStations.push([distance, ...points[i]]);
-    }
-    mapSections.push(points);
+    mapSections.push(path);
   }
   mapStations.push([track.length, ...knots[0]]);
-  centerline = mapSections.flat();
+  roadStations.push(roadDistance);
+  circuitPath.closePath();
   apexCurbs = findApexCurbs();
   const { entry, exit, x, merge_x } = track.pit;
   pitGuide = [[entry, merge_x], [entry + 65, x], [track.length + exit, x], [track.length + exit + 5, merge_x]];
-  pitSamples = [];
-  for (let i = 1; i < pitGuide.length; i++) {
-    const [start, fromX] = pitGuide[i - 1], [end, toX] = pitGuide[i];
-    const count = Math.ceil((end - start) / 8);
-    for (let j = 0; j < count; j++) {
-      const fraction = j / count;
-      pitSamples.push([start + (end - start) * fraction, fromX + (toX - fromX) * fraction]);
-    }
-  }
-  pitSamples.push(pitGuide.at(-1));
 }
 
 function findApexCurbs() {
@@ -624,23 +673,36 @@ function findApexCurbs() {
   return curbs;
 }
 
-function stationPosition(distance) {
-  const y = wrap(distance, track.length);
-  let low = 0, high = mapStations.length - 1;
+function intervalAt(value, end, at) {
+  let low = 0, high = end;
   while (high - low > 1) {
-    const mid = (high + low) >> 1;
-    if (mapStations[mid][0] <= y) low = mid;
+    const mid = (low + high) >> 1;
+    if (at(mid) <= value) low = mid;
     else high = mid;
   }
-  const [a, x0, y0] = mapStations[low], [b, x1, y1] = mapStations[high];
-  const t = (y - a) / (b - a);
-  return [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t];
+  return low;
 }
 
-function pointAt(y) {
-  const [x, cy] = stationPosition(y);
-  const [ax, ay] = stationPosition(y - 12), [bx, by] = stationPosition(y + 12);
-  return [x, cy, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 24];
+function curveParameter(arc, target) {
+  const a = intervalAt(target, ARC_STEPS, i => arc[i]);
+  return (a + (target - arc[a]) / (arc[a + 1] - arc[a])) / ARC_STEPS;
+}
+
+function pointAt(distance) {
+  const y = wrap(distance, track.length);
+  const i = intervalAt(y, roadCurves.length, index => mapStations[index][0]);
+  const span = mapStations[i + 1][0] - mapStations[i][0];
+  const { curve, arc, length } = roadCurves[i];
+  const along = (y - mapStations[i][0]) * length / span;
+  const t = curveParameter(arc, along);
+  return [...cubicPoint(curve, t), cubicHeading(curve, t), length / span, roadStations[i] + along];
+}
+
+function pointAlongRoad(distance) {
+  const along = wrap(distance, roadStations.at(-1));
+  const i = intervalAt(along, roadCurves.length, index => roadStations[index]);
+  const { curve, arc } = roadCurves[i];
+  return cubicPoint(curve, curveParameter(arc, along - roadStations[i]));
 }
 
 function surface(canvas) {
@@ -743,34 +805,109 @@ function drawClearance(ctx, car, project, lineWidth) {
 const focused = car => car.id === selectedCar || car.id === hoveredCar;
 
 function mapPosition(distance, lane, view) {
-  const [x, y, heading, unitsPerMeter] = pointAt(distance);
+  const [x, y, heading, unitsPerMeter, along] = pointAt(distance);
+  if (!lane) return [x, y, heading, unitsPerMeter * view.scale];
+  // Measure the normal over a fixed length of drawn road so it cannot jump
+  // where the ratio of map distance to simulation distance changes.
+  const [ax, ay] = pointAlongRoad(along - 5), [bx, by] = pointAlongRoad(along + 5);
+  const normalHeading = Math.atan2(by - ay, bx - ax);
   const offset = lane * view.laneWidth / view.scale;
-  return [x - Math.sin(heading) * offset, y + Math.cos(heading) * offset, heading,
+  return [x - Math.sin(normalHeading) * offset, y + Math.cos(normalHeading) * offset, heading,
     unitsPerMeter * view.scale];
+}
+
+function pitGeometry(view) {
+  const { entry, speed_line, exit, x, merge_x } = track.pit;
+  const taper = track.length + exit - 60;
+  const end = track.length + exit + 5;
+  const [ax, ay, ah] = mapPosition(entry, merge_x, view);
+  // From the speed line through the stalls, use the pit straight's own normal.
+  const [sx, sy, heading] = mapPosition(speed_line, x, view);
+  const [tx, ty] = mapPosition(taper, x, view);
+  const [ex, ey, eh] = mapPosition(end, merge_x, view);
+  const straightHeading = Math.atan2(ty - sy, tx - sx);
+  return {
+    entry, speedLine: speed_line, taper, end,
+    approach: directedCurve([ax, ay], [sx, sy], ah, straightHeading),
+    straight: [[sx, sy], [tx, ty]],
+    merge: directedCurve([tx, ty], [ex, ey], straightHeading, eh),
+  };
+}
+
+const smoothStep = t => {
+  const f = clamp(t, 0, 1);
+  return f * f * (3 - 2 * f);
+};
+
+function mapCarPosition(car, view, distance = car.visualY, lateral = car.x) {
+  const road = mapPosition(distance, lateral, view);
+  if (car.pit_phase === "race") return road;
+  const { entry, speedLine, taper, end, approach, straight, merge } = view.pit;
+  const { x: pitX, merge_x: mergeX, exit } = track.pit;
+  const station = entry + wrap(distance - entry, track.length);
+  if (station > end) return road;
+
+  let point, heading, weight = 1, lane = pitX;
+  if (station < speedLine) {
+    const t = (station - entry) / (speedLine - entry);
+    point = cubicPoint(approach, t);
+    heading = cubicHeading(approach, t);
+    weight = smoothStep((station - entry) / 65);
+    lane = mix(mergeX, pitX, weight);
+  } else if (station <= taper) {
+    // Preserve the road's station spacing through the boxes on the straight.
+    const [ax, ay] = straight[0], [bx, by] = straight[1];
+    const dx = bx - ax, dy = by - ay;
+    const [x, y] = mapPosition(station, pitX, view);
+    const t = clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1);
+    point = [mix(ax, bx, t), mix(ay, by, t)];
+    heading = Math.atan2(dy, dx);
+  } else {
+    const t = (station - taper) / (end - taper);
+    point = cubicPoint(merge, t);
+    heading = cubicHeading(merge, t);
+    lane = mix(pitX, mergeX, smoothStep((station - track.length - exit) / 5));
+    weight = 1 - smoothStep((station - track.length - exit) / 5);
+  }
+  const offset = (lateral - lane) * view.laneWidth / view.scale;
+  const turn = Math.atan2(Math.sin(heading - road[2]), Math.cos(heading - road[2]));
+  return [mix(road[0], point[0] - Math.sin(heading) * offset, weight),
+    mix(road[1], point[1] + Math.cos(heading) * offset, weight), road[2] + turn * weight, road[3]];
 }
 
 function carHeading(car, tangent, pixelsPerMeter, view) {
   return tangent + Math.atan2(car.vx * view.laneWidth, Math.max(car.v * pixelsPerMeter, 20));
 }
 
-function drawApexCurbs(ctx, view) {
+function courseView(previous, scale, minLaneWidth, maxLaneWidth) {
+  if (previous?.scale === scale) return previous;
+  const view = mapView(scale, minLaneWidth, maxLaneWidth);
+  view.pit = pitGeometry(view);
+  const { approach, straight, merge } = view.pit;
+  view.pitPath = new Path2D();
+  view.pitPath.moveTo(...approach[0]);
+  appendCurve(view.pitPath, approach);
+  view.pitPath.lineTo(...straight[1]);
+  appendCurve(view.pitPath, merge);
+
   const curbWidth = Math.max(2.2, 0.28 * view.laneWidth);
   // Let the asphalt mask the portion of each stripe that crosses the edge.
   const edge = (view.roadWidth / 2 + 0.2 * curbWidth) / view.laneWidth;
-  ctx.lineWidth = curbWidth / view.scale;
-  ctx.lineCap = "butt";
+  view.curbWidth = curbWidth / scale;
+  view.curbPaths = [new Path2D(), new Path2D()];
   for (const curb of apexCurbs) {
     const stripes = Math.max(4, Math.ceil(curb.length / 22));
     const offset = curb.direction * edge;
     for (let i = 0; i < stripes; i++) {
       const a = curb.start + curb.length * i / stripes;
       const b = curb.start + curb.length * (i + 1) / stripes;
-      paths(ctx, [[mapPosition(a, offset, view), mapPosition((a + b) / 2, offset, view),
-        mapPosition(b, offset, view)]]);
-      ctx.strokeStyle = i % 2 ? "#f0f1f2" : "#cf3946";
-      ctx.stroke();
+      const path = view.curbPaths[i % 2];
+      path.moveTo(...mapPosition(a, offset, view).slice(0, 2));
+      path.lineTo(...mapPosition((a + b) / 2, offset, view).slice(0, 2));
+      path.lineTo(...mapPosition(b, offset, view).slice(0, 2));
     }
   }
+  return view;
 }
 
 function drawCircuit(ctx, view) {
@@ -778,33 +915,33 @@ function drawCircuit(ctx, view) {
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   // Draw the loop as one path for uninterrupted circuit edges.
-  paths(ctx, [centerline]);
-  ctx.closePath();
   for (const [width, color] of [
     [asphalt + 4 / view.scale, "#0a1017"], [asphalt + 2 / view.scale, "#566678"],
   ]) {
     ctx.lineWidth = width;
     ctx.strokeStyle = color;
-    ctx.stroke();
+    ctx.stroke(circuitPath);
   }
   // The closed asphalt stroke covers any curb paint that crosses into the
   // racing surface, including at the tight joins of the geographic polyline.
-  drawApexCurbs(ctx, view);
-  paths(ctx, [centerline]);
-  ctx.closePath();
+  ctx.lineWidth = view.curbWidth;
+  ctx.lineCap = "butt";
+  ctx.strokeStyle = "#cf3946";
+  ctx.stroke(view.curbPaths[0]);
+  ctx.strokeStyle = "#f0f1f2";
+  ctx.stroke(view.curbPaths[1]);
   ctx.lineWidth = asphalt;
   ctx.strokeStyle = "#273442";
-  ctx.stroke();
+  ctx.stroke(circuitPath);
   for (const [i, segment] of track.segments.entries()) {
     if (segment.kind !== "CORNER") continue;
-    paths(ctx, [mapSections[i]]);
     ctx.lineCap = "butt";
     ctx.lineWidth = asphalt;
     ctx.strokeStyle = segment.start === 12150 ? "#884333" : "#694a36";
-    ctx.stroke();
+    ctx.stroke(mapSections[i]);
     ctx.lineWidth = 1 / view.scale;
     ctx.strokeStyle = trackColor(segment);
-    ctx.stroke();
+    ctx.stroke(mapSections[i]);
   }
   const [sx, sy, heading] = pointAt(0);
   ctx.save();
@@ -819,15 +956,14 @@ function drawCircuit(ctx, view) {
     }
   }
   ctx.restore();
-  paths(ctx, [pitSamples.map(([distance, lane]) => mapPosition(distance, lane, view))]);
   ctx.lineCap = "round";
   const pitWidth = Math.max(0.85, 0.16 * view.laneWidth);
   ctx.lineWidth = (pitWidth + 1) / view.scale;
   ctx.strokeStyle = "#174354";
-  ctx.stroke();
+  ctx.stroke(view.pitPath);
   ctx.lineWidth = pitWidth / view.scale;
   ctx.strokeStyle = colors.blue;
-  ctx.stroke();
+  ctx.stroke(view.pitPath);
 }
 
 function drawSlipstream(ctx, cars, view) {
@@ -900,7 +1036,7 @@ function drawMap(cars, leader) {
   mapX = (w - (left + right) * mapScale) / 2;
   mapY = (h - (top + bottom) * mapScale) / 2;
   // Keep small chicanes visible in the overview as the canvas gets narrower.
-  const view = mapView(mapScale, 1.3, 3.5);
+  const view = overviewView = courseView(overviewView, mapScale, 1.3, 3.5);
   ctx.save();
   ctx.translate(mapX, mapY);
   ctx.scale(mapScale, mapScale);
@@ -926,16 +1062,16 @@ function drawMap(cars, leader) {
   );
   const spriteWidth = Math.min(spriteSize, view.laneWidth * track.car_width / (mapScale * track.lane_width * 7.4));
   for (const car of cars) {
-    const [x, y, tangent, pixelsPerMeter] = mapPosition(car.visualY, car.x, view);
+    const [x, y, tangent, pixelsPerMeter] = mapCarPosition(car, view);
     sprite(ctx, car, x, y, carHeading(car, tangent, pixelsPerMeter, view), spriteSize, spriteWidth);
     drawServiceRing(ctx, car, x, y, mapScale, 5.5);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
   }
   for (const car of cars.filter(focused)) {
-    drawClearance(ctx, car, (distance, lane) => mapPosition(distance, lane, view).slice(0, 2), 0.7);
+    drawClearance(ctx, car, (distance, lane) => mapCarPosition(car, view, distance, lane).slice(0, 2), 0.7);
   }
   if (leader) {
-    const [x, y] = mapPosition(leader.visualY, leader.x, view);
+    const [x, y] = mapCarPosition(leader, view);
     leaderRing(ctx, x, y, mapScale, 5);
   }
   ctx.restore();
@@ -955,8 +1091,8 @@ function drawLeaderCamera(cars, leader) {
 
   // Keep the overview's orientation and pan the crop around the leader.
   const zoom = Math.min(w, h) / 58;
-  const view = mapView(zoom, 6);
-  const [leadX, leadY, tangent, pixelsPerMeter] = mapPosition(leader.visualY, leader.x, view);
+  const view = leaderView = courseView(leaderView, zoom, 6);
+  const [leadX, leadY, tangent, pixelsPerMeter] = mapCarPosition(leader, view);
   ctx.save();
   ctx.translate(w / 2, h / 2);
   ctx.scale(zoom, zoom);
@@ -967,7 +1103,7 @@ function drawLeaderCamera(cars, leader) {
   const nearbySize = 1.65 * track.car_scale / zoom;
   for (const car of cars) {
     if (car.id === leader.id) continue;
-    const [x, y, tangent, pixelsPerMeter] = mapPosition(car.visualY, car.x, view);
+    const [x, y, tangent, pixelsPerMeter] = mapCarPosition(car, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
     sprite(ctx, car, x, y, carHeading(car, tangent, pixelsPerMeter, view), nearbySize, nearbySize * 0.63);
     drawServiceRing(ctx, car, x, y, zoom, 8);
