@@ -787,11 +787,14 @@ const labelAnchors = [
 ].map(([x, y, ...label]) => [...rotateMapPoint(x, y, MAP_ROTATION - 3 * Math.PI / 2), ...label]);
 // A lane is exaggerated for readability, but follows the same map scale in
 // both views. The limits keep the overview legible on very small screens.
+const VISUAL_TRACK_WIDTH = 12;
+
 function mapView(scale, minLaneWidth, maxLaneWidth = Infinity) {
   const referenceLaneWidth = clamp(2.8 * scale, minLaneWidth, maxLaneWidth);
-  const roadWidth = 1.2 * referenceLaneWidth;
-  const laneWidth = roadWidth * track.lane_width / track.track_width;
-  return { scale, referenceLaneWidth, laneWidth, roadWidth };
+  const pixelsPerMeter = 1.2 * referenceLaneWidth / track.track_width;
+  const laneWidth = pixelsPerMeter * track.lane_width;
+  const roadWidth = pixelsPerMeter * VISUAL_TRACK_WIDTH;
+  return { scale, referenceLaneWidth, pixelsPerMeter, laneWidth, roadWidth };
 }
 
 const knots = LE_MANS_WAYPOINTS.map(([x, y]) =>
@@ -992,7 +995,7 @@ function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
 }
 
 function spriteScales(view) {
-  const unitsPerMeter = view.roadWidth / (view.scale * track.track_width);
+  const unitsPerMeter = view.pixelsPerMeter / view.scale;
   return [track.car_length * unitsPerMeter / 6.25, track.car_width * unitsPerMeter / 7.4];
 }
 
@@ -1056,7 +1059,7 @@ function pitGeometry(view) {
   // Keep the pit road's infield placement and three-lane width independent
   // of the racing ribbon. Only its connections move to the new track edge.
   const pitScale = view.referenceLaneWidth / view.laneWidth;
-  const infieldLane = (edgeLane + 2.75) * pitScale;
+  const infieldLane = (track.on_track_limit + 2.75) * pitScale;
   const [ax, ay, ah] = mapPosition(entry, edgeLane, view);
   // Leave space between Ford's apexes and the pit road, independent of the
   // close lateral coordinates used by the 1D collision model.
