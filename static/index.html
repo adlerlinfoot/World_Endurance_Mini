@@ -161,9 +161,7 @@
         <div class="panel-head">
           <h2 id="map-heading">Circuit map</h2>
           <div class="legend">
-            <span><i class="swatch" style="--swatch:#53637a"></i>Straight</span>
-            <span><i class="swatch" style="--swatch:#eea560"></i>Corner</span>
-            <span><i class="swatch" style="--swatch:#f57558"></i>Porsche Curves</span>
+            <span><i class="swatch" style="--swatch:#273442"></i>Track</span>
             <span><i class="swatch" style="--swatch:var(--blue)"></i>Pit lane</span>
           </div>
         </div>
@@ -287,9 +285,8 @@
 const $ = id => document.getElementById(id);
 const colors = {
   lime: "#c6f36e", blue: "#72d6f7", orange: "#ffa15f",
-  corner: "#eea560", porsche: "#f57558", muted: "#92a3b6",
+  muted: "#92a3b6",
 };
-const trackColor = segment => segment.name === "Porsche Curves" ? colors.porsche : colors.corner;
 const classColor = car => car.class === "HY" ? colors.lime : colors.orange;
 const percent = (value, digits = 0) => `${(100 * value).toFixed(digits)}%`;
 const mono = size => `${size}px "Cascadia Mono", Consolas, monospace`;
@@ -585,7 +582,6 @@ const mapBounds = [0, 1].map(axis => {
   const values = knots.map(point => point[axis]);
   return [Math.min(...values), Math.max(...values)];
 });
-const mapSections = [];
 const mapStations = [];
 const roadStations = [];
 let circuitPath, pitGuide = [], apexCurbs = [];
@@ -642,7 +638,6 @@ const roadCurves = knots.map((start, i) => {
 
 function buildMap() {
   overviewView = leaderView = undefined;
-  mapSections.length = 0;
   mapStations.length = 0;
   roadStations.length = 0;
   let roadDistance = 0;
@@ -658,19 +653,6 @@ function buildMap() {
   const metersPerUnit = track.length / roadDistance;
   for (const [i, along] of roadStations.entries()) {
     mapStations.push([along * metersPerUnit, ...knots[i % knots.length]]);
-  }
-  for (const { start, end, kind } of track.segments) {
-    if (kind !== "CORNER") {
-      mapSections.push(null);
-      continue;
-    }
-    const path = new Path2D();
-    const samples = Math.ceil((end - start) / 3);
-    for (let i = 0; i <= samples; i++) {
-      const [x, y] = pointAt(mix(start, end, i / samples));
-      path[i ? "lineTo" : "moveTo"](x, y);
-    }
-    mapSections.push(path);
   }
   apexCurbs = findApexCurbs();
   const { entry, exit, x, merge_x } = track.pit;
@@ -1009,16 +991,6 @@ function drawCircuit(ctx, view) {
   ctx.lineWidth = asphalt;
   ctx.strokeStyle = "#273442";
   ctx.stroke(circuitPath);
-  for (const [i, segment] of track.segments.entries()) {
-    if (segment.kind !== "CORNER") continue;
-    ctx.lineCap = "butt";
-    ctx.lineWidth = asphalt;
-    ctx.strokeStyle = segment.name === "Porsche Curves" ? "#884333" : "#694a36";
-    ctx.stroke(mapSections[i]);
-    ctx.lineWidth = 1 / view.scale;
-    ctx.strokeStyle = trackColor(segment);
-    ctx.stroke(mapSections[i]);
-  }
   const [sx, sy, heading] = pointAt(0);
   ctx.save();
   ctx.translate(sx, sy);
@@ -1116,7 +1088,7 @@ function drawMap(cars, leader) {
     if (w < 430 && ["MULSANNE STRAIGHT", "FORZA / DAYTONA", "INDIANAPOLIS"].includes(text)) continue;
     const x = nx * MAP_UNITS, y = ny * MAP_UNITS;
     ctx.textAlign = alignment;
-    ctx.fillStyle = text === "PORSCHE CURVES" ? colors.orange : "#aab9ca";
+    ctx.fillStyle = "#aab9ca";
     const width = ctx.measureText(text).width;
     const before = alignment === "right" ? width : alignment === "center" ? width / 2 : 0;
     const anchor = clamp(x, (5 - mapX) / mapScale + before,
@@ -1212,17 +1184,6 @@ function drawStrip(cars) {
   ctx.beginPath();
   ctx.rect(left, top, right - left, bottom - top);
   ctx.clip();
-  for (const offset of [-track.length, 0, track.length]) {
-    for (const segment of track.segments) {
-      if (segment.kind !== "CORNER" || segment.start + offset >= end || segment.end + offset <= start) continue;
-      ctx.globalAlpha = 0.19;
-      ctx.fillStyle = trackColor(segment);
-      ctx.fillRect(px(segment.start + offset), top, (segment.end - segment.start) * scale, bottom - top);
-      ctx.globalAlpha = 0.85;
-      ctx.fillRect(px(segment.start + offset), top, (segment.end - segment.start) * scale, 2);
-    }
-  }
-  ctx.globalAlpha = 1;
   const step = detailed ? 100 : 2000;
   for (let y = Math.ceil(start / step) * step; y < end; y += step) {
     ctx.fillStyle = "#aabacd28";
