@@ -96,6 +96,12 @@
   .buttons button { flex: 1; padding: 7px 5px; font-size: .75rem; }
   button[aria-pressed=true] { color: var(--lime); border-color: #688741; background: #222e20; }
   .actions, .incident-toggles { margin-top: 11px; }
+  .demo-controls { display: flex; gap: 6px; align-items: stretch; }
+  .demo-controls select { min-width: 0; flex: 1; padding: 6px; font-size: .75rem; }
+  .demo-controls button { flex: 0 0 auto; padding: 7px 8px; }
+  #demo-status { margin-top: 7px; min-height: 1.25em; color: var(--muted); font-size: .69rem; }
+  .demo-targeting #map, .demo-targeting #leader-view, .demo-targeting #strip,
+  .demo-targeting tr[data-car] { cursor: crosshair; }
   .incident-feed { padding: 7px 15px 10px; font-size: .75rem; color: var(--muted); }
   .incident-feed p { padding: 4px 0; }
   .incident-feed time { display: inline-block; min-width: 65px; color: var(--dim); }
@@ -269,6 +275,18 @@
             <button data-incident="crashes_enabled" aria-pressed="false" disabled>Crashes: OFF</button>
             <button data-incident="problems_enabled" aria-pressed="false" disabled>Mechanical Problems: OFF</button>
           </div>
+          <label class="speed-label" for="demo-problem">Demo problem</label>
+          <div class="buttons demo-controls">
+            <select id="demo-problem" disabled>
+              <option value="">Choose a problem</option>
+              <option value="PUNCTURE">Slow puncture</option>
+              <option value="HYBRID_RESET">Hybrid reset</option>
+              <option value="BRAKE_FADE">Brake fade</option>
+              <option value="TERMINAL_DNF">Terminal failure (DNF)</option>
+            </select>
+            <button id="demo-target" type="button" aria-pressed="false" aria-describedby="demo-status" disabled>Target car</button>
+          </div>
+          <p id="demo-status" role="status">Choose a problem to try it on one car.</p>
           <div class="buttons actions"><button id="pause" disabled>Start</button><button id="reset" disabled>Reset</button></div>
         </div>
       </section>
@@ -336,7 +354,9 @@ let effectTime = 0;
 const controls = [
   $("hypercars"), $("gt3"), $("pause"), $("reset"), ...document.querySelectorAll("[data-speed], [data-stint]"), ...incidentButtons,
 ];
-const mapHits = [], stripHits = [];
+const mapHits = [], cameraHits = [], stripHits = [];
+let demoArmed = false, demoPending = false;
+const demoHint = "Choose a problem to try it on one car.";
 let stripGeometry = null;
 
 function status(text, connected = false) {
@@ -358,6 +378,13 @@ function connect() {
       buildMap();
       return;
     }
+    if (data.type === "demo_result") {
+      if (demoPending) {
+        demoPending = false;
+        setDemoTargeting(!data.ok, data.message);
+      }
+      return;
+    }
     const newRun = !state || data.generation !== state.generation || data.time < state.time;
     if (newRun) {
       frames.length = 0;
@@ -368,6 +395,10 @@ function connect() {
     }
     if (state && (data.speed !== state.speed || data.paused !== state.paused)) frames.length = 0;
     state = data;
+    if (newRun) {
+      demoPending = false;
+      setDemoTargeting(false, demoHint);
+    }
     receivedAt = performance.now();
     bufferFrame(data, receivedAt);
     if (!history.length || data.time >= history.at(-1).time + 0.5) {
@@ -382,6 +413,8 @@ function connect() {
     status("Reconnecting");
     controls.forEach(control => { control.disabled = true; });
     state = undefined;
+    demoPending = false;
+    setDemoTargeting(false, demoHint);
     pending.clear();
     setTimeout(connect, 1000);
   };
@@ -571,7 +604,38 @@ $("standings").onclick = event => {
   const row = event.target.closest("[data-car]");
   if (row) selectCar(row.dataset.car);
 };
+function setDemoTargeting(armed, message) {
+  demoArmed = armed;
+  const choice = $("demo-problem"), button = $("demo-target");
+  choice.disabled = !state || demoPending;
+  button.disabled = !state || demoPending || !choice.value;
+  button.setAttribute("aria-pressed", armed);
+  button.textContent = demoPending ? "Applying…" : armed ? "Cancel" : "Target car";
+  $("demo-status").textContent = message;
+  document.body.classList.toggle("demo-targeting", armed);
+}
+
+$("demo-problem").onchange = () => setDemoTargeting(false, $("demo-problem").value
+  ? "Select Target car, then click a car." : demoHint);
+$("demo-target").onclick = () => {
+  const choice = $("demo-problem");
+  if (demoArmed) setDemoTargeting(false, "Select Target car to try again.");
+  else if (choice.value) setDemoTargeting(true, `Click a car to apply ${choice.selectedOptions[0].textContent}.`);
+};
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && demoArmed && !demoPending) {
+    setDemoTargeting(false, "Target selection cancelled.");
+  }
+});
+
 function selectCar(id) {
+  if (demoArmed) {
+    if (!state || demoPending) return;
+    demoPending = true;
+    setDemoTargeting(true, "Applying the selected problem…");
+    send({ type: "demo_problem", car_id: id, problem: $("demo-problem").value, generation: state.generation });
+    return;
+  }
   selectedCar = selectedCar === id ? null : id;
   renderTable();
 }
@@ -1275,6 +1339,7 @@ function drawMap(cars, leader) {
 
 function drawLeaderCamera(cars, leader) {
   const [ctx, w, h] = surface($("leader-view"));
+  cameraHits.length = 0;
   const fields = {
     "leader-car": leader ? `#${leader.number} ${leader.model}` : "Waiting for race data",
     "leader-speed": leader ? (leader.v * 3.6).toFixed(0) : "—",
@@ -1306,6 +1371,7 @@ function drawLeaderCamera(cars, leader) {
     drawSpinSmoke(ctx, car, x, y, heading, view.scale);
     sprite(ctx, car, x, y, carHeading(car, heading), spriteSize, spriteWidth);
     drawServiceRing(ctx, car, x, y, zoom, 8);
+    if (demoArmed) cameraHits.push({ x: w / 2 + (x - leadX) * zoom, y: h / 2 + (y - leadY) * zoom, car });
   }
   ctx.restore();
 }
@@ -1473,6 +1539,11 @@ function zoom(center) {
 }
 $("strip").onclick = event => {
   if (!track || !stripGeometry) return;
+  if (demoArmed) {
+    const car = nearest(stripHits, event.offsetX, event.offsetY, 12);
+    if (car) selectCar(car.id);
+    return;
+  }
   const { left, right, start, span } = stripGeometry;
   const x = event.offsetX;
   if (x >= left && x <= right) zoom(start + (x - left) / (right - left) * span);
@@ -1521,6 +1592,12 @@ for (const [id, hits] of [["map", mapHits], ["strip", stripHits]]) {
 }
 $("map").onclick = event => {
   const car = nearest(mapHits, event.offsetX, event.offsetY, 12);
+  if (car) selectCar(car.id);
+};
+
+$("leader-view").onclick = event => {
+  if (!demoArmed) return;
+  const car = nearest(cameraHits, event.offsetX, event.offsetY, 12);
   if (car) selectCar(car.id);
 };
 

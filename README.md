@@ -53,6 +53,8 @@ Manufacturer archetypes vary top speed, grip, exit response, wear and mechanical
 
 The dashboard starts with **Crashes** and **Mechanical Problems** off. Enable either independently in Race controls. Switching a feature off prevents new events of that type while current damage, service and flag periods continue. The default mechanical rate is 0.15 per car per simulated hour before manufacturer scaling. The incident feed records race-control and team radio messages, while the leaderboard shows pace modes and retirements. Full Course Yellow limits the field to 80 km/h.
 
+To demonstrate a specific fault, choose it under **Demo problem**, click **Target car**, then click a car in a circuit view or on the leaderboard. The control applies one fault per use, even while paused or with random mechanical problems off.
+
 ## Pace calibration
 
 The AI targets 83.3% of the reference grip-limited corner speed for Hypercar and 93.3% for LMGT3. In the Porsche Curves those targets are 95.8% and 93.7%, yielding about 265 km/h and 215 km/h. Temperature and wear affect the actual traction and braking available on each lap. Seeded drivers vary in their following distance, passing threshold, preferred side and pace. Seed 42 at 1× stint speed gives the following start/finish times.

@@ -599,6 +599,23 @@ class Simulation:
         self._runoff(car, side, inf)
         self.runoff_x[car] = side * 1.95
 
+    def trigger_problem(self, car_id: str, problem: Problem) -> Entry:
+        """Apply a chosen demo fault independently of the random incident switch."""
+        if not isinstance(problem, Problem) or problem == Problem.NONE:
+            raise ValueError("Choose a mechanical problem.")
+        for car, entry in enumerate(self.entries):
+            if entry.id != car_id:
+                continue
+            if self.retired[car]:
+                raise ValueError("That car has retired. Choose another car.")
+            if self.problem[car] != Problem.NONE:
+                raise ValueError("That car already has a mechanical problem. Choose another car.")
+            if self.pit_phase[car] != PitPhase.RACE or self.runoff_until[car] > self.time:
+                raise ValueError("Choose a car on the racing surface or grid.")
+            self._mechanical_event(car, problem)
+            return entry
+        raise ValueError("That car is no longer in the field. Choose another car.")
+
     def _mechanical_event(self, car, problem):
         self.problem[car] = problem
         if problem == Problem.PUNCTURE:

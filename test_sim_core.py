@@ -399,6 +399,20 @@ class RaceIncidentTests(unittest.TestCase):
         np.testing.assert_allclose(fuel / fuel[0], ratios)
         np.testing.assert_allclose(wear / wear[0], ratios)
 
+    def test_demo_problem_targets_each_chosen_fault_with_random_events_off(self):
+        sim = Simulation(4, 1)
+        faults = [Problem.PUNCTURE, Problem.HYBRID_RESET, Problem.BRAKE_FADE, Problem.TERMINAL_DNF]
+        for i, fault in enumerate(faults, start=1):
+            entry = sim.trigger_problem(f"HY-{i}", fault)
+            self.assertEqual(entry.id, f"HY-{i}")
+        self.assertFalse(sim.problems_enabled)
+        np.testing.assert_array_equal(sim.problem, [*faults, Problem.NONE])
+        self.assertEqual(len(sim.incidents), 4)
+        for car_id, message in (("HY-1", "already"), ("HY-4", "retired"), ("HY-24", "no longer")):
+            with self.assertRaisesRegex(ValueError, message):
+                sim.trigger_problem(car_id, Problem.BRAKE_FADE)
+        self.assertEqual(len(sim.incidents), 4)
+
     def test_seeded_poisson_events_respect_the_mechanical_toggle(self):
         enabled = [Simulation(4, 0, seed=42, problems_enabled=True) for _ in range(2)]
         disabled = Simulation(4, 0, seed=42)

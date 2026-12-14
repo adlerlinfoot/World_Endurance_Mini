@@ -14,7 +14,7 @@ from sim_core import (
     AMBIENT_TEMP, CAR_LENGTH, CAR_SCALE, CAR_WIDTH, DT, LANE_LIMIT, LANE_WIDTH, MIN_HEADWAY,
     ON_TRACK_LIMIT, PIT_BOX_X, PIT_ENTRY, PIT_EXIT, PIT_LIMIT, PIT_MERGE_X, PIT_SPEED_LINE, PIT_X,
     REPAIR_SECONDS, SEGMENTS, SPIN_SECONDS, TIRE_SERVICE_SECONDS, TRACK_LENGTH, WAKE_LATERAL_RANGE,
-    WAKE_LENGTH, Simulation,
+    WAKE_LENGTH, Problem, Simulation,
 )
 
 FRAME_INTERVAL = 1 / 30
@@ -44,7 +44,14 @@ class Reset(Command):
     type: Literal["reset"]
 
 
-COMMAND = TypeAdapter(Annotated[Configure | Pause | Reset, Field(discriminator="type")])
+class DemoProblem(Command):
+    type: Literal["demo_problem"]
+    car_id: Annotated[str, Field(pattern=r"^(HY|GT3)-[1-9][0-9]?$")]
+    problem: Literal["PUNCTURE", "HYBRID_RESET", "BRAKE_FADE", "TERMINAL_DNF"]
+    generation: Annotated[int, Field(ge=0)]
+
+
+COMMAND = TypeAdapter(Annotated[Configure | Pause | Reset | DemoProblem, Field(discriminator="type")])
 TRACK = {
     "type": "track",
     "length": TRACK_LENGTH,
@@ -89,7 +96,7 @@ class Race:
         self.updated.set()
         self.updated = asyncio.Event()
 
-    def command(self, message: Configure | Pause | Reset):
+    def command(self, message: Configure | Pause | Reset | DemoProblem):
         if isinstance(message, Configure):
             if message.hypercars is not None and message.hypercars != self.sim.hypercars:
                 self.sim.reset(message.hypercars, message.gt3)
@@ -107,10 +114,23 @@ class Race:
                 self.sim.problems_enabled = message.problems_enabled
         elif isinstance(message, Pause):
             self.paused = message.paused
+        elif isinstance(message, DemoProblem):
+            return self.demo_problem(message)
         else:
             self.sim.reset()
             self.remainder = 0
             self.paused = True
+
+    def demo_problem(self, message: DemoProblem) -> dict:
+        response = {"type": "demo_result", "ok": False}
+        if message.generation != self.sim.generation:
+            return {**response, "message": "The race has reset. Select a car from the new grid."}
+        try:
+            entry = self.sim.trigger_problem(message.car_id, Problem[message.problem])
+        except ValueError as error:
+            return {**response, "message": str(error)}
+        self.publish()
+        return {**response, "ok": True, "message": f"Demo applied to #{entry.number} {entry.model}. See the incident feed."}
 
     async def run(self):
         loop = asyncio.get_running_loop()
@@ -170,10 +190,13 @@ async def websocket_endpoint(socket: WebSocket):
             if raw is None or len(raw) > 1024:
                 continue
             try:
-                race.command(COMMAND.validate_json(raw))
+                command = COMMAND.validate_json(raw)
             except ValidationError:
                 # Malformed commands drop independently of the state stream.
                 continue
+            result = race.command(command)
+            if result is not None:
+                await socket.send_json(result)
 
     tasks = [asyncio.create_task(stream()), asyncio.create_task(controls())]
     try:
