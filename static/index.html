@@ -55,6 +55,7 @@
   .swatch { width: 12px; height: 3px; background: var(--swatch); border-radius: 3px; }
   .swatch.dashed { height: 0; border-top: 2px dashed var(--swatch); background: none; border-radius: 0; }
   .canvas-wrap { position: relative; background: var(--field); }
+  .map-credit { position: absolute; right: 9px; bottom: 6px; font-size: .65rem; color: var(--muted); }
   canvas { display: block; width: 100%; }
   #map { height: clamp(350px, 34vw, 470px); }
   #strip { height: 113px; cursor: crosshair; }
@@ -144,7 +145,8 @@
           </div>
         </div>
         <div class="canvas-wrap">
-          <canvas id="map" aria-label="Circuit de la Sarthe map with Hypercar and LMGT3 positions"></canvas>
+          <canvas id="map" aria-label="North-up Circuit de la Sarthe map with Hypercar and LMGT3 positions"></canvas>
+          <a class="map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
           <div class="tooltip" id="map-tip"></div>
         </div>
       </section>
@@ -414,64 +416,72 @@ function selectCar(id) {
   renderTable();
 }
 
-// Closed, north-up circuit centerline. Section breakpoints are the model's
-// physical segment boundaries, and positions within each section use arc length.
+// North-up centerline derived from OpenStreetMap relation 2126739 (version 32),
+// © OpenStreetMap contributors, ODbL: https://www.openstreetmap.org/copyright
+// Local metric projection, simplified to 3 m with the landmark nodes retained.
+// The modeled distances are mapped to those landmarks by section arc length.
 const LE_MANS_WAYPOINTS = [
-  // 0 m · Start/Finish and Main Pit Straight
-  [0.24, 0.72], [0.22, 0.56], [0.20, 0.40],
-  // 1,050 m · Dunlop Curve and Chicane
-  [0.21, 0.28], [0.25, 0.22], [0.24, 0.17], [0.28, 0.14],
-  // 1,650 m · Forest Esses and Tertre Rouge
-  [0.33, 0.16], [0.37, 0.13], [0.43, 0.13],
+  // 0 m · Start/finish and Main Pit Straight
+  [0.2844, 0.2830],
+  // 1,050 m · Dunlop and Forest Esses
+  [0.2861, 0.2336], [0.2875, 0.2212], [0.2904, 0.2069], [0.2971, 0.1880],
+  [0.3001, 0.1832], [0.3041, 0.1791], [0.3255, 0.1655], [0.3261, 0.1633],
+  [0.3247, 0.1563], [0.3257, 0.1538], [0.3493, 0.1383], [0.3528, 0.1348],
+  [0.3600, 0.1247], [0.3652, 0.1203], [0.3752, 0.1163], [0.3944, 0.1151],
+  [0.3992, 0.1131], [0.4018, 0.1104], [0.4037, 0.1065], [0.4046, 0.0977],
+  [0.4064, 0.0927],
+  // 1,650 m · Tertre Rouge
+  [0.4181, 0.0830], [0.4284, 0.0774], [0.4496, 0.0700], [0.4528, 0.0709],
+  [0.4583, 0.0739],
   // 2,250 m · Mulsanne Straight Part 1
-  [0.54, 0.16], [0.65, 0.19],
+  [0.4729, 0.0835], [0.4824, 0.0923], [0.4884, 0.0999], [0.5136, 0.1399],
+  [0.5206, 0.1537],
   // 4,150 m · First Mulsanne Chicane
-  [0.66, 0.21], [0.68, 0.20], [0.69, 0.21],
+  [0.5900, 0.3677], [0.5899, 0.3720], [0.5863, 0.3782], [0.5864, 0.3830],
+  [0.5878, 0.3853], [0.5974, 0.3941],
   // 4,500 m · Mulsanne Straight Part 2
-  [0.78, 0.24], [0.86, 0.26],
+  [0.6005, 0.4002],
   // 6,350 m · Second Mulsanne Chicane
-  [0.87, 0.28], [0.89, 0.27], [0.90, 0.29],
+  [0.6851, 0.6629], [0.6885, 0.6661], [0.6947, 0.6686], [0.6972, 0.6720],
+  [0.6973, 0.6759], [0.6946, 0.6865], [0.6945, 0.6910],
   // 6,700 m · Mulsanne Straight Part 3 and Kink
-  [0.94, 0.36], [0.95, 0.46], [0.93, 0.54],
+  [0.6953, 0.6946], [0.7046, 0.7233], [0.7069, 0.7363],
   // 8,350 m · Mulsanne Corner
-  [0.92, 0.59], [0.86, 0.61],
-  // 8,700 m · Straight to Indianapolis
-  [0.74, 0.67], [0.62, 0.74],
+  [0.7165, 0.9023], [0.7158, 0.9102], [0.7106, 0.9288], [0.7078, 0.9300],
+  // 8,700 m · Indianapolis Approach
+  [0.7011, 0.9282], [0.5949, 0.8988], [0.5184, 0.8600], [0.5114, 0.8556],
+  [0.4635, 0.8201], [0.4428, 0.8033], [0.4397, 0.7999], [0.4375, 0.7959],
   // 10,350 m · Indianapolis and Arnage
-  [0.56, 0.77], [0.54, 0.82], [0.48, 0.85], [0.44, 0.82],
+  [0.4311, 0.7756], [0.4285, 0.7723], [0.4241, 0.7716], [0.3824, 0.7875],
+  [0.3800, 0.7872],
   // 10,950 m · Arnage to Porsche Curves
-  [0.39, 0.85], [0.34, 0.88],
-  // 12,150 m · Porsche Curves
-  [0.30, 0.86], [0.29, 0.81], [0.26, 0.79], [0.25, 0.76],
-  // 13,200 m · Ford Chicanes
-  [0.24, 0.75], [0.26, 0.74], [0.24, 0.73],
+  [0.3788, 0.7854], [0.3602, 0.7067], [0.3566, 0.6951], [0.3254, 0.6317],
+  [0.3105, 0.6098],
+  // 12,150 m · Porsche Curves and Maison Blanche
+  [0.3026, 0.5953], [0.3017, 0.5875], [0.3034, 0.5794], [0.3066, 0.5738],
+  [0.3211, 0.5576], [0.3232, 0.5529], [0.3243, 0.5470], [0.3230, 0.5298],
+  [0.3213, 0.5225], [0.3178, 0.5173], [0.3067, 0.5071], [0.3031, 0.5009],
+  [0.3019, 0.4956], [0.3019, 0.4883], [0.3039, 0.4819], [0.3083, 0.4757],
+  [0.3174, 0.4673], [0.3194, 0.4634], [0.3206, 0.4579], [0.3162, 0.4251],
+  [0.3179, 0.4105], [0.3179, 0.4046],
+  // 13,200 m · Ford and Raccordement
+  [0.3017, 0.3443], [0.2989, 0.3353], [0.2974, 0.3337], [0.2936, 0.3319],
+  [0.2918, 0.3295], [0.2888, 0.3153], [0.2874, 0.3138], [0.2845, 0.3128],
+  [0.2835, 0.3115],
 ];
-const SEGMENT_WAYPOINTS = [0, 3, 7, 10, 12, 15, 17, 20, 23, 25, 27, 31, 33, 37, 40];
+const SEGMENT_WAYPOINTS = [0, 1, 22, 27, 32, 38, 39, 46, 49, 53, 61, 66, 71, 93, 102];
 const MAP_UNITS = 600;
 const labelAnchors = [
-  [0.55, 0.125, "MULSANNE STRAIGHT"], [0.07, 0.232, "DUNLOP"],
-  [0.31, 0.081, "TERTRE ROUGE"], [0.61, 0.263, "FORZA"], [0.77, 0.323, "MICHELIN"],
-  [0.73, 0.556, "MULSANNE"], [0.47, 0.908, "INDIANAPOLIS / ARNAGE"],
-  [0.06, 0.865, "PORSCHE CURVES"], [0.11, 0.755, "FORD"], [0.031, 0.476, "PIT STRAIGHT"],
+  [0.571, 0.226, "MULSANNE STRAIGHT"],
+  [0.282, 0.160, "DUNLOP", "right"], [0.398, 0.045, "TERTRE ROUGE"],
+  [0.623, 0.378, "FORZA / DAYTONA"], [0.726, 0.671, "MICHELIN"],
+  [0.747, 0.910, "MULSANNE"], [0.450, 0.755, "INDIANAPOLIS"],
+  [0.348, 0.801, "ARNAGE", "right"], [0.280, 0.535, "PORSCHE CURVES", "right"],
+  [0.262, 0.337, "FORD", "right"], [0.261, 0.283, "START / FINISH", "right"],
 ];
 const mapSections = [];
 let centerline = [];
 let mapScale, mapX, mapY;
-
-function sampleSpline(a, b, c, d, fraction) {
-  // Centripetal knots reduce overshoot at the closely spaced chicane waypoints.
-  const interval = (p, q) => Math.sqrt(Math.hypot(q[0] - p[0], q[1] - p[1]));
-  const first = interval(a, b), second = first + interval(b, c);
-  const third = second + interval(c, d);
-  const t = first + fraction * (second - first);
-  const blend = (p, q, start, end) => {
-    const f = (t - start) / (end - start);
-    return [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
-  };
-  const ab = blend(a, b, 0, first), bc = blend(b, c, first, second);
-  const cd = blend(c, d, second, third);
-  return blend(blend(ab, bc, 0, second), blend(bc, cd, first, third), first, second);
-}
 
 function buildMap() {
   const knots = LE_MANS_WAYPOINTS.map(point => point.map(value => value * MAP_UNITS));
@@ -481,14 +491,10 @@ function buildMap() {
     const start = SEGMENT_WAYPOINTS[section], end = SEGMENT_WAYPOINTS[section + 1];
     const points = [[...get(start), 0]];
     let length = 0;
-    for (let i = start; i < end; i++) {
-      const [a, b, c, d] = [get(i - 1), get(i), get(i + 1), get(i + 2)];
-      for (let j = 1; j <= 32; j++) {
-        const xy = sampleSpline(a, b, c, d, j / 32);
-        const previous = points.at(-1);
-        length += Math.hypot(xy[0] - previous[0], xy[1] - previous[1]);
-        points.push([...xy, length]);
-      }
+    for (let i = start + 1; i <= end; i++) {
+      const [x, y] = get(i), [previousX, previousY] = points.at(-1);
+      length += Math.hypot(x - previousX, y - previousY);
+      points.push([x, y, length]);
     }
     mapSections.push(points);
   }
@@ -625,8 +631,8 @@ function drawMap(cars) {
   ctx.restore();
   ctx.font = mono(Math.max(11, 8 / mapScale));
   ctx.textBaseline = "middle";
-  for (const [x, y, text] of labelAnchors) {
-    if (w < 470 && ["FORZA", "MICHELIN", "FORD", "PIT STRAIGHT"].includes(text)) continue;
+  for (const [x, y, text, alignment = "left"] of labelAnchors) {
+    ctx.textAlign = alignment;
     ctx.fillStyle = text === "PORSCHE CURVES" ? colors.orange : "#aab9ca";
     ctx.fillText(text, x * MAP_UNITS, y * MAP_UNITS);
   }
