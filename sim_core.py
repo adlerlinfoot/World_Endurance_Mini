@@ -131,7 +131,7 @@ class CarClass:
 CLASSES = {
     # Race targets leave margin below the traction threshold through the
     # modeled corner complexes. The fast Porsche sweepers carry more speed.
-    "HY": CarClass(95.0, 10.5, 28.0, 27.5, 0.855, 0.958, 13.5),
+    "HY": CarClass(95.0, 10.5, 28.0, 27.5, 0.857, 0.958, 13.5),
     "GT3": CarClass(80.5, 7.2, 19.5, 19.0, 0.94, 0.937, 15.5),
 }
 
@@ -254,12 +254,14 @@ class Simulation:
         self.generation = getattr(self, "generation", -1) + 1
         self.entries: list[Entry] = []
         self.progress = np.empty(0)
-        self.start = np.empty(0)
         self.grid_car = np.empty(0, dtype=bool)
         self.timing_line = np.empty(0)
         self.timed_from = np.empty(0)
         self.x = np.empty(0)
         self.target_x = np.empty(0)
+        self.vx = np.empty(0)
+        self.decel = np.empty(0)
+        self.sigma_air = np.empty(0)
         self.pass_leader = np.empty(0, dtype=int)
         self.pushing = np.empty(0, dtype=bool)
         self.speed = np.empty(0)
@@ -271,6 +273,7 @@ class Simulation:
         self.last_lap = np.empty(0)
         self.parameters = np.empty((0, 4))
         self.pace = np.empty((0, len(SEGMENTS)))
+        self.driver_style = np.empty((0, 4))
         self.fuel_frac = np.empty(0)
         self.fuel_per_m = np.empty(0)
         self.tire_wear = np.empty(0)
@@ -316,6 +319,9 @@ class Simulation:
         params = np.array([spec.top_speed, spec.acceleration, spec.braking, spec.lateral_grip])
         params *= rng.uniform(0.997, 1.003, len(params))
         self.parameters = np.vstack((self.parameters, params))
+        # Passing threshold, side preference, following time and pace phase.
+        style = rng.uniform([0.35, -0.65, 0.26, 0.0], [1.20, 0.65, 0.35, 2 * np.pi])
+        self.driver_style = np.vstack((self.driver_style, style))
         # Keep the calibrated warm race targets while Softs raise physical grip.
         pace = np.where(STARTS == PORSCHE_START, spec.porsche_pace, spec.corner_pace) / sqrt(SOFT_PEAK_GRIP)
         self.pace = np.vstack((self.pace, pace))
@@ -328,13 +334,15 @@ class Simulation:
         else:
             x, speed = grid_x, GRID_SPEED
         self.progress = np.append(self.progress, progress)
-        self.start = np.append(self.start, progress)
         self.grid_car = np.append(self.grid_car, grid_x is not None)
         timing_line = 0.0 if grid_x is not None else np.ceil(progress / TRACK_LENGTH) * TRACK_LENGTH
         self.timing_line = np.append(self.timing_line, timing_line)
         self.timed_from = np.append(self.timed_from, self.time if progress == timing_line else np.nan)
         self.x = np.append(self.x, x)
         self.target_x = np.append(self.target_x, x)
+        self.vx = np.append(self.vx, 0.0)
+        self.decel = np.append(self.decel, 0.0)
+        self.sigma_air = np.append(self.sigma_air, 1.0)
         self.pass_leader = np.append(self.pass_leader, -1)
         self.pushing = np.append(self.pushing, False)
         self.speed = np.append(self.speed, speed)
@@ -365,10 +373,10 @@ class Simulation:
         if count < self.gt3:
             end = self.hypercars + count
             self.entries = self.entries[:end]
-            for field in ("progress", "start", "grid_car", "timing_line", "timed_from",
-                          "x", "target_x", "pass_leader", "pushing", "speed",
+            for field in ("progress", "grid_car", "timing_line", "timed_from",
+                          "x", "target_x", "vx", "decel", "sigma_air", "pass_leader", "pushing", "speed",
                           "integrated_speed", "speed_override", "warnings", "laps",
-                          "lap_times", "last_lap", "parameters", "pace", "fuel_frac",
+                          "lap_times", "last_lap", "parameters", "pace", "driver_style", "fuel_frac",
                           "fuel_per_m", "tire_wear", "tire_temp", "traffic_mem", "pit_armed",
                           "pit_phase", "pit_origin", "pit_box", "pit_remaining", "pit_total",
                           "pit_fresh_tires", "pit_stops"):
@@ -451,9 +459,11 @@ class Simulation:
                 # Leave enough room to move out and get back onto the next entry.
                 merge_time = (lateral_travel + np.abs(PASS_OFFSETS - next_entry[car])) / MAX_LAT_RATE
                 clear &= entry_distance[car] > self.speed[car] * (merge_time + DT)
-            options = np.flatnonzero(clear & (usable_speed > self.speed[leader[car]] + 0.35))
+            margin, side_bias = self.driver_style[car, :2]
+            options = np.flatnonzero(clear & (usable_speed > self.speed[leader[car]] + margin))
             if options.size:
-                best = min(options, key=lambda i: (-usable_speed[i], lateral_travel[i]))
+                scores = usable_speed[options] - 0.4 * lateral_travel[options] + side_bias * PASS_OFFSETS[options]
+                best = options[np.argmax(scores)]
                 self.target_x[car] = PASS_OFFSETS[best]
                 self.pass_leader[car] = leader[car]
 
@@ -564,7 +574,8 @@ class Simulation:
             self.steps += 1
             return
         y = self.progress % TRACK_LENGTH
-        speed = self.speed.copy()
+        initial_speed = self.speed
+        speed = initial_speed.copy()
         self.speed_override |= speed > self.integrated_speed + 1e-9
         gaps = (y[None, :] - y[:, None]) % TRACK_LENGTH
         np.fill_diagonal(gaps, inf)
@@ -593,9 +604,11 @@ class Simulation:
         top = top * (0.97 + 0.03 * np.minimum(tire, 1.0))
         braking = braking * tire * mass
         tow, dirty_air = self._wake(traffic_gaps)
+        self.sigma_air = np.where(race, np.where(curve, dirty_air, tow), 1.0)
         grip = lateral * tire * dirty_air
-        pace = self.pace[np.arange(len(y)), segment]
-        approach = braking_target(y, speed, grip, braking, self.pace[:, IS_CORNER])
+        pace_wave = 1.0 + 0.003 * np.sin(self.progress * 2 * np.pi / (0.71 * TRACK_LENGTH) + self.driver_style[:, 3])
+        pace = self.pace[np.arange(len(y)), segment] * pace_wave
+        approach = braking_target(y, speed, grip, braking, self.pace[:, IS_CORNER] * pace_wave[:, None])
         line = apex_scalar(self.x, ideal, curve)
         effective_radius = radius * line**2
         corner_cap = np.where(curve, np.sqrt(grip * np.where(curve, effective_radius, 0)), inf)
@@ -618,7 +631,7 @@ class Simulation:
         # Anticipate queues. The separate hard constraint also covers sudden
         # scrubs, stopped cars, and simultaneously braking chains.
         if np.any(np.isfinite(headway)):
-            room = headway - MIN_HEADWAY - speed * 0.30
+            room = headway - MIN_HEADWAY - speed * self.driver_style[:, 2]
             follow = np.full(len(y), inf)
             near = headway <= 95
             follow[near] = np.where(
@@ -661,6 +674,7 @@ class Simulation:
         self.speed = np.where(safe < advance, np.minimum(next_speed, safe / DT), next_speed)
         self.progress += safe
         self._time_laps(safe)
+        self.vx = (next_x - self.x) / DT
         self.x = next_x
         if pit_active:
             limited = (phase == PitPhase.TO_BOX) | (phase == PitPhase.EXIT) | (phase == PitPhase.MERGE)
@@ -668,6 +682,7 @@ class Simulation:
         self._update_stints(safe, curve, effective_radius, grip)
         if pit_active:
             self._finish_pit_boundaries(pit_room - safe)
+        self.decel = np.maximum(0.0, (initial_speed - self.speed) / DT)
         self.integrated_speed = self.speed.copy()
         self.steps += 1
 
@@ -701,6 +716,7 @@ class Simulation:
                     "id": entry.id, "class": entry.category, "model": entry.model,
                     "number": entry.number, "color": entry.color, "accent": entry.accent,
                     "rank": rank, "x": float(self.x[i]), "target_x": float(self.target_x[i]), "y": float(y[i]),
+                    "vx": float(self.vx[i]), "decel": float(self.decel[i]), "sigma_air": float(self.sigma_air[i]),
                     "v": float(self.speed[i]), "laps": int(self.laps[i]),
                     "last_lap": float(self.last_lap[i]) if self.laps[i] else None,
                     "gap": float(self.progress[order[0]] - self.progress[i]),

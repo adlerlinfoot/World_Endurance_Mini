@@ -49,16 +49,16 @@ Run the headless regression suite with `python -m unittest -v`.
 
 ## Pace calibration
 
-The AI targets 85.5% of the reference grip-limited corner speed for Hypercar and 94% for LMGT3. In the Porsche Curves those targets are 95.8% and 93.7%, yielding about 265 km/h and 215 km/h. Temperature and wear affect the actual traction and braking available on each lap. Seed 42 at 1× stint speed gives the following start/finish times.
+The AI targets 85.7% of the reference grip-limited corner speed for Hypercar and 94% for LMGT3. In the Porsche Curves those targets are 95.8% and 93.7%, yielding about 265 km/h and 215 km/h. Temperature and wear affect the actual traction and braking available on each lap. Seeded drivers vary in their following distance, passing threshold, preferred side and pace. Seed 42 at 1× stint speed gives the following start/finish times.
 
 | Headless grid | First lap | Second lap | Traction overshoots |
 | --- | ---: | ---: | ---: |
-| `Simulation(1, 0, seed=42)` | 3:28.260 | 3:27.295 | 0 |
-| `Simulation(0, 1, seed=42)` | 3:59.054 | 3:58.041 | 0 |
-| `Simulation(12, 0, seed=42)` | 3:28.260–3:32.339 | 3:27.295–3:28.587 | 0 |
+| `Simulation(1, 0, seed=42)` | 3:28.068 | 3:27.005 | 0 |
+| `Simulation(0, 1, seed=42)` | 3:58.993 | 3:57.978 | 0 |
+| `Simulation(12, 0, seed=42)` | 3:28.068–3:32.847 | 3:27.004–3:28.849 | 0 |
 
 The solo runs isolate clean air. In a full Hypercar grid, launch traffic spreads out the first laps. [FIA WEC 2025 Le Mans race classification](https://www.fiawec.com/en/race/summary/4933)
 
-The dashboard displays the OpenStreetMap 24-hour race route rotated 285° clockwise from north-up. The projected centerline preserves the circuit's proportions and key turns. Each modeled segment maps to its landmarks along the centerline by arc length. The route data are © OpenStreetMap contributors, licensed under the ODbL. [OpenStreetMap route](https://www.openstreetmap.org/relation/2126739) · [OpenStreetMap copyright and licence](https://www.openstreetmap.org/copyright) · [Official Le Mans circuit plan](https://assets.lemans.org/explorer/pdf/courses/2026/24-heures-du-mans/regulations/2026-24-hours-du-mans-supplementary-regulations.pdf#page=183)
+The 2D map interpolates directly between the supplied circuit stations in model metres, using the existing 285° display rotation. The main asphalt ribbon is 38 px wide and racing offsets from −1 to +1 span 26 px. Inside curbs mark the corner apexes. Each sprite's heading uses its simulated lateral velocity and the local map scale. Active slipstream and hard braking show up as translucent ribbons and red brake lights.
 
 The car sprites simplify livery colours from multiple WEC seasons. [Iron Lynx Le Mans livery](https://www.ironlynx.com/news/iron-lynx-highlights-day-and-night-for-special-le-mans-24-hours/) · [2025 Le Mans spotter guide](https://storage.googleapis.com/ecm-prod/assets/1/course/4933/2025-24h-le-mans-spotter-guide_a53c19.pdf) · [2025 Imola spotter guide](https://storage.googleapis.com/ecm-prod/assets/1/course/4930/2025-fia-wec-6-hours-of-imola-spotter-guide-v2_3857e5.pdf) · [2026 WEC spotter guide](https://www.fiawec.com/en/race/document/download/2328)

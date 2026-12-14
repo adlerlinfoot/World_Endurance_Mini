@@ -70,7 +70,6 @@
   #leader-view { position: absolute; inset: 0; height: 100%; }
   .camera-stats { border-top: 1px solid var(--border); color: var(--muted); font-size: .72rem; }
   #leader-speed { color: var(--ink); font-size: .9rem; }
-  .map-credit { position: absolute; right: 9px; bottom: 6px; font-size: .65rem; color: var(--muted); }
   canvas { display: block; width: 100%; }
   #map { height: clamp(350px, 34vw, 470px); }
   #strip { height: 113px; cursor: crosshair; }
@@ -111,7 +110,7 @@
   .leaderboard { max-height: 294px; min-height: 147px; overflow: auto; scrollbar-width: thin; }
   table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; font-size: .68rem; }
   th, td { padding: 6px 4px; }
-  th { position: sticky; top: 0; color: var(--dim); background: var(--panel); font-weight: 500; }
+  th { position: sticky; top: 0; color: var(--dim); background: var(--panel); font-weight: 500; white-space: nowrap; }
   th:first-child, td:first-child { padding-left: 8px; }
   th:nth-child(n+3), td:nth-child(n+3) { text-align: right; }
   th:last-child, td:last-child { padding-right: 8px; }
@@ -170,7 +169,6 @@
         <div class="map-views">
           <div class="canvas-wrap">
             <canvas id="map" aria-label="Circuit de la Sarthe map with Hypercar and LMGT3 positions"></canvas>
-            <a class="map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
             <div class="tooltip" id="map-tip"></div>
           </div>
           <section class="leader-camera" aria-labelledby="leader-heading">
@@ -270,8 +268,8 @@
         </div>
         <div class="leaderboard" tabindex="0" aria-label="Scrollable leaderboard">
           <table>
-            <colgroup><col style="width:29px"><col><col style="width:26px"><col style="width:52px">
-              <col style="width:32px"><col style="width:37px"><col style="width:37px"><col style="width:34px"></colgroup>
+            <colgroup><col style="width:29px"><col><col style="width:26px"><col style="width:54px">
+              <col style="width:30px"><col style="width:47px"><col style="width:35px"><col style="width:32px"></colgroup>
             <thead><tr><th scope="col">Pos</th><th scope="col">Car</th><th scope="col">Lap</th><th scope="col">Gap (m)</th>
               <th scope="col" title="Tire temperature">°C</th><th scope="col" title="Tire grip">Grip</th>
               <th scope="col" title="Virtual fuel remaining">Fuel</th><th scope="col" title="Pit stops">Pits</th></tr></thead>
@@ -291,7 +289,7 @@ const colors = {
 };
 const trackColor = segment => segment.start === 12150 ? colors.porsche : colors.corner;
 const classColor = car => car.class === "HY" ? colors.lime : colors.orange;
-const percent = value => `${Math.round(100 * value)}%`;
+const percent = (value, digits = 0) => `${(100 * value).toFixed(digits)}%`;
 const mono = size => `${size}px "Cascadia Mono", Consolas, monospace`;
 const formatNumber = new Intl.NumberFormat("en-US");
 const wrap = (value, length) => ((value % length) + length) % length;
@@ -420,7 +418,7 @@ function renderTable() {
     gap.textContent = car.rank === 1 ? "—" : car.gap >= 1000 ? `+${(car.gap / 1000).toFixed(1)}k` : `+${car.gap.toFixed(1)}`;
     gap.title = `${car.gap.toFixed(1)} m`;
     row.insertCell().textContent = car.tire_temp.toFixed(0);
-    row.insertCell().textContent = percent(car.tire_grip);
+    row.insertCell().textContent = percent(car.tire_grip, 1);
     row.insertCell().textContent = percent(car.fuel_frac);
     row.insertCell().textContent = car.pit_stops;
   }
@@ -479,129 +477,131 @@ function selectCar(id) {
   renderTable();
 }
 
-// North-up centerline derived from OpenStreetMap relation 2126739 (version 32),
-// © OpenStreetMap contributors, ODbL: https://www.openstreetmap.org/copyright
-// Local metric projection, simplified to 3 m with the landmark nodes retained.
-// The modeled distances are mapped to those landmarks by section arc length.
-const LE_MANS_WAYPOINTS = [
-  // 0 m · Start/finish and Main Pit Straight
-  [0.2844, 0.2830],
-  // 1,050 m · Dunlop and Forest Esses
-  [0.2861, 0.2336], [0.2875, 0.2212], [0.2904, 0.2069], [0.2971, 0.1880],
-  [0.3001, 0.1832], [0.3041, 0.1791], [0.3255, 0.1655], [0.3261, 0.1633],
-  [0.3247, 0.1563], [0.3257, 0.1538], [0.3493, 0.1383], [0.3528, 0.1348],
-  [0.3600, 0.1247], [0.3652, 0.1203], [0.3752, 0.1163], [0.3944, 0.1151],
-  [0.3992, 0.1131], [0.4018, 0.1104], [0.4037, 0.1065], [0.4046, 0.0977],
-  [0.4064, 0.0927],
-  // 1,650 m · Tertre Rouge
-  [0.4181, 0.0830], [0.4284, 0.0774], [0.4496, 0.0700], [0.4528, 0.0709],
-  [0.4583, 0.0739],
-  // 2,250 m · Mulsanne Straight Part 1
-  [0.4729, 0.0835], [0.4824, 0.0923], [0.4884, 0.0999], [0.5136, 0.1399],
-  [0.5206, 0.1537],
-  // 4,150 m · First Mulsanne Chicane
-  [0.5900, 0.3677], [0.5899, 0.3720], [0.5863, 0.3782], [0.5864, 0.3830],
-  [0.5878, 0.3853], [0.5974, 0.3941],
-  // 4,500 m · Mulsanne Straight Part 2
-  [0.6005, 0.4002],
-  // 6,350 m · Second Mulsanne Chicane
-  [0.6851, 0.6629], [0.6885, 0.6661], [0.6947, 0.6686], [0.6972, 0.6720],
-  [0.6973, 0.6759], [0.6946, 0.6865], [0.6945, 0.6910],
-  // 6,700 m · Mulsanne Straight Part 3 and Kink
-  [0.6953, 0.6946], [0.7046, 0.7233], [0.7069, 0.7363],
-  // 8,350 m · Mulsanne Corner
-  [0.7165, 0.9023], [0.7158, 0.9102], [0.7106, 0.9288], [0.7078, 0.9300],
-  // 8,700 m · Indianapolis Approach
-  [0.7011, 0.9282], [0.5949, 0.8988], [0.5184, 0.8600], [0.5114, 0.8556],
-  [0.4635, 0.8201], [0.4428, 0.8033], [0.4397, 0.7999], [0.4375, 0.7959],
-  // 10,350 m · Indianapolis and Arnage
-  [0.4311, 0.7756], [0.4285, 0.7723], [0.4241, 0.7716], [0.3824, 0.7875],
-  [0.3800, 0.7872],
-  // 10,950 m · Arnage to Porsche Curves
-  [0.3788, 0.7854], [0.3602, 0.7067], [0.3566, 0.6951], [0.3254, 0.6317],
-  [0.3105, 0.6098],
-  // 12,150 m · Porsche Curves and Maison Blanche
-  [0.3026, 0.5953], [0.3017, 0.5875], [0.3034, 0.5794], [0.3066, 0.5738],
-  [0.3211, 0.5576], [0.3232, 0.5529], [0.3243, 0.5470], [0.3230, 0.5298],
-  [0.3213, 0.5225], [0.3178, 0.5173], [0.3067, 0.5071], [0.3031, 0.5009],
-  [0.3019, 0.4956], [0.3019, 0.4883], [0.3039, 0.4819], [0.3083, 0.4757],
-  [0.3174, 0.4673], [0.3194, 0.4634], [0.3206, 0.4579], [0.3162, 0.4251],
-  [0.3179, 0.4105], [0.3179, 0.4046],
-  // 13,200 m · Ford and Raccordement
-  [0.3017, 0.3443], [0.2989, 0.3353], [0.2974, 0.3337], [0.2936, 0.3319],
-  [0.2918, 0.3295], [0.2888, 0.3153], [0.2874, 0.3138], [0.2845, 0.3128],
-  [0.2835, 0.3115],
+// Model metres and normalized map coordinates, including the timing loop.
+const LE_MANS_STATIONS = [
+  [0,     0.23, 0.68], // Start/finish
+  [525,   0.22, 0.54],
+  [1050,  0.21, 0.40], // Dunlop entry
+  [1350,  0.23, 0.30],
+  [1650,  0.28, 0.23], // Tertre Rouge entry
+  [1950,  0.34, 0.16],
+  [2250,  0.42, 0.14], // Mulsanne straight 1
+  [3200,  0.54, 0.17],
+  [4150,  0.65, 0.20], // Forza entry
+  [4325,  0.67, 0.22],
+  [4500,  0.69, 0.21], // Mulsanne straight 2
+  [5425,  0.78, 0.24],
+  [6350,  0.86, 0.26], // Michelin entry
+  [6525,  0.88, 0.28],
+  [6700,  0.90, 0.27], // Mulsanne straight 3
+  [7600,  0.94, 0.41],
+  [8350,  0.93, 0.55], // Mulsanne corner entry
+  [8525,  0.92, 0.60],
+  [8700,  0.87, 0.62], // Indianapolis approach
+  [9525,  0.73, 0.69],
+  [10350, 0.58, 0.76], // Indianapolis and Arnage
+  [10650, 0.53, 0.82],
+  [10950, 0.46, 0.83], // Porsche approach
+  [11550, 0.39, 0.85],
+  [12150, 0.33, 0.87], // Porsche Curves
+  [12500, 0.29, 0.84],
+  [12850, 0.27, 0.79],
+  [13200, 0.25, 0.75], // Ford entry
+  [13413, 0.24, 0.72],
+  [13626, 0.23, 0.68], // Loop closure
 ];
-const SEGMENT_WAYPOINTS = [0, 1, 22, 27, 32, 38, 39, 46, 49, 53, 61, 66, 71, 93, 102];
 const MAP_UNITS = 600;
 const MAP_ROTATION = 285 * Math.PI / 180;
-
-function rotateMapPoint(x, y, angle) {
+const ASPHALT_PX = 38;
+const LANE_WIDTH_PX = 13;
+const CAMERA_RATIO = 2.6;
+const mapStations = LE_MANS_STATIONS.map(([distance, x, y]) => {
   const dx = x - 0.5, dy = y - 0.5;
-  const cos = Math.cos(angle), sin = Math.sin(angle);
-  return [0.5 + dx * cos - dy * sin, 0.5 + dx * sin + dy * cos];
-}
-
-// Label anchors use the 270° landscape view. Rotate their positions and
-// keep the label text upright.
+  const cos = Math.cos(MAP_ROTATION), sin = Math.sin(MAP_ROTATION);
+  return [distance, (0.5 + dx * cos - dy * sin) * MAP_UNITS, (0.5 + dx * sin + dy * cos) * MAP_UNITS];
+});
+const stationPoints = mapStations.map(([, x, y]) => [x, y]);
+const mapBounds = [0, 1].map(axis => {
+  const values = stationPoints.map(point => point[axis]);
+  return [Math.min(...values), Math.max(...values)];
+});
+// Monotone tangents keep each station interval inside its coordinate bounds.
+const stationTangents = mapStations.map(([y, x, cy], i) => {
+  const last = mapStations.length - 1;
+  const loop = mapStations[last][0];
+  const [priorY, priorX, priorCy] = mapStations[i === 0 ? last - 1 : i - 1];
+  const [nextY, nextX, nextCy] = mapStations[i === last ? 1 : i + 1];
+  const before = y - priorY + (i === 0 ? loop : 0);
+  const after = nextY - y + (i === last ? loop : 0);
+  const w1 = 2 * after + before, w2 = after + 2 * before;
+  const tangent = (a, b) => a * b <= 0 ? 0 : (w1 + w2) / (w1 / a + w2 / b);
+  return [tangent((x - priorX) / before, (nextX - x) / after),
+    tangent((cy - priorCy) / before, (nextCy - cy) / after)];
+});
 const labelAnchors = [
-  [0.275, 0.376, "MULSANNE STRAIGHT", "center"],
-  [0.145, 0.722, "DUNLOP", "center"], [0.055, 0.458, "TERTRE ROUGE"],
-  [0.405, 0.444, "FORZA / DAYTONA", "center"], [0.665, 0.261, "MICHELIN", "center"],
-  [0.928, 0.238, "MULSANNE", "right"], [0.865, 0.585, "INDIANAPOLIS", "center"],
-  [0.790, 0.651, "ARNAGE", "center"], [0.525, 0.731, "PORSCHE CURVES", "center"],
-  [0.343, 0.747, "FORD", "center"], [0.272, 0.758, "START / FINISH", "right"],
-].map(([x, y, ...label]) => [...rotateMapPoint(x, y, MAP_ROTATION - 3 * Math.PI / 2), ...label]);
+  [0, -9, 31, "START / FINISH", "right"], [1350, -8, 31, "DUNLOP", "right"],
+  [1950, -9, -26, "TERTRE ROUGE", "right"], [3200, -27, 2, "MULSANNE STRAIGHT", "right"],
+  [4325, 0, 31, "FORZA / DAYTONA", "center"], [6525, -29, -10, "MICHELIN", "right"],
+  [8525, 15, -26, "MULSANNE", "left"], [10350, 18, -10, "INDIANAPOLIS", "left"],
+  [10650, 29, 9, "ARNAGE", "left"], [12500, 25, -12, "PORSCHE CURVES", "left"],
+  [13413, 2, 30, "FORD", "left"],
+];
 const mapSections = [];
-let centerline = [];
-let pitGuide = [], pitMap = [];
+let centerline = [], pitGuide = [], pitSamples = [], apexCurbs = [];
 let mapScale, mapX, mapY;
 
 function buildMap() {
-  const knots = LE_MANS_WAYPOINTS.map(([x, y]) =>
-    rotateMapPoint(x, y, MAP_ROTATION).map(value => value * MAP_UNITS));
-  const get = i => knots[wrap(i, knots.length)];
   mapSections.length = 0;
-  for (let section = 0; section < track.segments.length; section++) {
-    const start = SEGMENT_WAYPOINTS[section], end = SEGMENT_WAYPOINTS[section + 1];
-    const points = [[...get(start), 0]];
-    let length = 0;
-    for (let i = start + 1; i <= end; i++) {
-      const [x, y] = get(i), [previousX, previousY] = points.at(-1);
-      length += Math.hypot(x - previousX, y - previousY);
-      points.push([x, y, length]);
+  for (const segment of track.segments) {
+    const stations = mapStations.filter(([y]) => y >= segment.start && y <= segment.end);
+    const points = [];
+    for (let i = 1; i < stations.length; i++) {
+      const start = stations[i - 1][0], end = stations[i][0];
+      const samples = Math.ceil((end - start) / 25);
+      for (let j = 0; j < samples; j++) points.push(stationPosition(start + (end - start) * j / samples));
     }
+    points.push(stationPosition(segment.end));
     mapSections.push(points);
   }
   centerline = mapSections.flat();
+  apexCurbs = track.segments.filter(segment => segment.kind === "CORNER").map(segment => {
+    const length = segment.end - segment.start;
+    return { direction: segment.direction, start: segment.start + 0.34 * length, length: 0.32 * length };
+  });
   const { entry, exit, x, merge_x } = track.pit;
-  // The guide crosses the timing loop on an unwrapped distance axis.
   pitGuide = [[entry, merge_x], [entry + 65, x], [track.length + exit, x], [track.length + exit + 5, merge_x]];
-  pitMap = [];
+  pitSamples = [];
   for (let i = 1; i < pitGuide.length; i++) {
     const [start, fromX] = pitGuide[i - 1], [end, toX] = pitGuide[i];
     const count = Math.ceil((end - start) / 8);
     for (let j = 0; j < count; j++) {
       const fraction = j / count;
-      pitMap.push(mapPosition(start + (end - start) * fraction, fromX + (toX - fromX) * fraction));
+      pitSamples.push([start + (end - start) * fraction, fromX + (toX - fromX) * fraction]);
     }
   }
-  pitMap.push(mapPosition(...pitGuide.at(-1)));
+  pitSamples.push(pitGuide.at(-1));
+}
+
+function stationPosition(distance) {
+  const y = wrap(distance, track.length);
+  let low = 0, high = mapStations.length - 1;
+  while (high - low > 1) {
+    const mid = (high + low) >> 1;
+    if (mapStations[mid][0] <= y) low = mid;
+    else high = mid;
+  }
+  const [a, x0, y0] = mapStations[low], [b, x1, y1] = mapStations[high];
+  const span = b - a, t = (y - a) / span, t2 = t * t, t3 = t2 * t;
+  const [vx0, vy0] = stationTangents[low], [vx1, vy1] = stationTangents[high];
+  const interpolate = (start, end, before, after) => (2 * t3 - 3 * t2 + 1) * start
+    + (t3 - 2 * t2 + t) * span * before + (-2 * t3 + 3 * t2) * end + (t3 - t2) * span * after;
+  return [interpolate(x0, x1, vx0, vx1), interpolate(y0, y1, vy0, vy1)];
 }
 
 function pointAt(y) {
-  const index = track.segments.findIndex(segment => y < segment.end);
-  const segment = track.segments[index], points = mapSections[index];
-  const distance = (y - segment.start) / (segment.end - segment.start) * points.at(-1)[2];
-  let low = 1, high = points.length - 1;
-  while (low < high) {
-    const mid = (low + high) >> 1;
-    if (points[mid][2] < distance) low = mid + 1;
-    else high = mid;
-  }
-  const [ax, ay, ad] = points[low - 1], [bx, by, bd] = points[low];
-  const f = (distance - ad) / (bd - ad);
-  return [ax + (bx - ax) * f, ay + (by - ay) * f, Math.atan2(by - ay, bx - ax)];
+  const [x, cy] = stationPosition(y);
+  const [ax, ay] = stationPosition(y - 12), [bx, by] = stationPosition(y + 12);
+  return [x, cy, Math.atan2(by - ay, bx - ax), Math.hypot(bx - ax, by - ay) / 24];
 }
 
 function surface(canvas) {
@@ -656,6 +656,13 @@ function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
     ctx.fillRect(4.4, -2.4, 1.2, 0.8);
     ctx.fillRect(4.4, 1.6, 1.2, 0.8);
   }
+  if (car.decel > 5) {
+    ctx.fillStyle = "#ff3549";
+    ctx.shadowColor = "#ff2942";
+    ctx.shadowBlur = 5;
+    ctx.fillRect(-6.1, -2.7, 1.6, 1.4);
+    ctx.fillRect(-6.1, 1.3, 1.6, 1.4);
+  }
   ctx.restore();
 }
 
@@ -695,25 +702,47 @@ function drawClearance(ctx, car, project, lineWidth) {
 }
 
 const focused = car => car.id === selectedCar || car.id === hoveredCar;
-const TRACK_WIDTH_SCALE = 0.5;
-const ASPHALT_WIDTH = 11.5 * TRACK_WIDTH_SCALE;
 
-function mapPosition(distance, lane) {
-  const [x, y, heading] = pointAt(wrap(distance, track.length));
-  const laneSpacing = ASPHALT_WIDTH / (2 * track.on_track_limit);
-  const offset = lane * laneSpacing;
-  return [x - Math.sin(heading) * offset, y + Math.cos(heading) * offset, heading];
+function mapPosition(distance, lane, view) {
+  const [x, y, heading, unitsPerMeter] = pointAt(distance);
+  const offset = lane * view.laneWidth / view.scale;
+  return [x - Math.sin(heading) * offset, y + Math.cos(heading) * offset, heading,
+    unitsPerMeter * view.scale];
 }
 
-function drawCircuit(ctx) {
+function carHeading(car, tangent, pixelsPerMeter, view) {
+  return tangent + Math.atan2(car.vx * view.laneWidth, Math.max(car.v * pixelsPerMeter, 20));
+}
+
+function drawApexCurbs(ctx, view) {
+  const curbWidth = 4.5 * view.roadWidth / ASPHALT_PX;
+  const edge = (view.roadWidth + curbWidth) / (2 * view.laneWidth);
+  ctx.lineWidth = curbWidth / view.scale;
+  ctx.lineCap = "butt";
+  for (const curb of apexCurbs) {
+    const stripes = Math.max(4, Math.ceil(curb.length / 22));
+    const offset = curb.direction * edge;
+    for (let i = 0; i < stripes; i++) {
+      const a = curb.start + curb.length * i / stripes;
+      const b = curb.start + curb.length * (i + 1) / stripes;
+      paths(ctx, [[mapPosition(a, offset, view), mapPosition((a + b) / 2, offset, view),
+        mapPosition(b, offset, view)]]);
+      ctx.strokeStyle = i % 2 ? "#f0f1f2" : "#cf3946";
+      ctx.stroke();
+    }
+  }
+}
+
+function drawCircuit(ctx, view) {
+  const asphalt = view.roadWidth / view.scale;
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   // Draw the loop as one path for uninterrupted circuit edges.
   paths(ctx, [centerline]);
   ctx.closePath();
   for (const [width, color] of [
-    [17 * TRACK_WIDTH_SCALE, "#0a1017"], [14 * TRACK_WIDTH_SCALE, "#58677a"],
-    [ASPHALT_WIDTH, "#273442"],
+    [asphalt + 8 / view.scale, "#0a1017"], [asphalt + 4 / view.scale, "#566678"],
+    [asphalt, "#273442"],
   ]) {
     ctx.lineWidth = width;
     ctx.strokeStyle = color;
@@ -723,33 +752,49 @@ function drawCircuit(ctx) {
     if (segment.kind !== "CORNER") continue;
     paths(ctx, [mapSections[i]]);
     ctx.lineCap = "butt";
-    ctx.lineWidth = ASPHALT_WIDTH;
+    ctx.lineWidth = asphalt;
     ctx.strokeStyle = segment.start === 12150 ? "#884333" : "#694a36";
     ctx.stroke();
-    ctx.lineWidth = 1.6 * TRACK_WIDTH_SCALE;
+    ctx.lineWidth = 1 / view.scale;
     ctx.strokeStyle = trackColor(segment);
     ctx.stroke();
   }
+  drawApexCurbs(ctx, view);
   const [sx, sy, heading] = pointAt(0);
   ctx.save();
   ctx.translate(sx, sy);
   ctx.rotate(heading);
-  ctx.scale(1, TRACK_WIDTH_SCALE);
+  const tile = asphalt / 6;
+  const depth = 3 / view.scale;
   for (let row = 0; row < 6; row++) {
     for (let col = 0; col < 2; col++) {
       ctx.fillStyle = (col + row) % 2 ? "#f1f5f8" : "#111923";
-      ctx.fillRect(col * 2 - 2, row * 2 - 6, 2, 2);
+      ctx.fillRect((col - 1) * depth, row * tile - asphalt / 2, depth, tile);
     }
   }
   ctx.restore();
-  paths(ctx, [pitMap]);
+  paths(ctx, [pitSamples.map(([distance, lane]) => mapPosition(distance, lane, view))]);
   ctx.lineCap = "round";
-  ctx.lineWidth = 1.45;
+  ctx.lineWidth = 4 / view.scale;
   ctx.strokeStyle = "#174354";
   ctx.stroke();
-  ctx.lineWidth = 0.65;
+  ctx.lineWidth = 1.65 / view.scale;
   ctx.strokeStyle = colors.blue;
   ctx.stroke();
+}
+
+function drawSlipstream(ctx, cars, view) {
+  for (const car of cars) {
+    if (!(car.sigma_air > 1.01)) continue;
+    const { visualY: y, x } = car;
+    const behind = y - 30;
+    polygon(ctx, [
+      mapPosition(y - 3, x - 0.12, view).slice(0, 2),
+      mapPosition(behind, x - 0.36, view).slice(0, 2),
+      mapPosition(behind, x + 0.36, view).slice(0, 2),
+      mapPosition(y - 3, x + 0.12, view).slice(0, 2),
+    ], "#72d6f73a");
+  }
 }
 
 function pitStatus(car) {
@@ -802,38 +847,47 @@ function drawMap(cars, leader) {
   ctx.stroke();
   if (!track) return;
 
-  mapScale = Math.min((w - 34) / MAP_UNITS, (h - 28) / (MAP_UNITS * 0.57));
-  mapX = (w - MAP_UNITS * mapScale) / 2;
-  mapY = (h - MAP_UNITS * mapScale) / 2;
+  const [[left, right], [top, bottom]] = mapBounds;
+  const padding = w < 450 ? 27 : 40;
+  mapScale = Math.min((w - 2 * padding) / (right - left), (h - 78) / (bottom - top));
+  mapX = (w - (left + right) * mapScale) / 2;
+  mapY = (h - (top + bottom) * mapScale) / 2;
+  const view = { scale: mapScale, roadWidth: ASPHALT_PX, laneWidth: LANE_WIDTH_PX };
   ctx.save();
   ctx.translate(mapX, mapY);
   ctx.scale(mapScale, mapScale);
-  drawCircuit(ctx);
+  drawCircuit(ctx, view);
+  drawSlipstream(ctx, cars, view);
   ctx.font = mono(Math.max(11, 8 / mapScale));
   ctx.textBaseline = "middle";
-  for (const [x, y, text, alignment = "left"] of labelAnchors) {
+  for (const [distance, dx, dy, text, alignment] of labelAnchors) {
+    if (w < 430 && ["MULSANNE STRAIGHT", "FORZA / DAYTONA", "INDIANAPOLIS"].includes(text)) continue;
+    const [x, y] = pointAt(distance);
     ctx.textAlign = alignment;
     ctx.fillStyle = text === "PORSCHE CURVES" ? colors.orange : "#aab9ca";
-    ctx.fillText(text, x * MAP_UNITS, y * MAP_UNITS);
+    const width = ctx.measureText(text).width;
+    const before = alignment === "right" ? width : alignment === "center" ? width / 2 : 0;
+    const anchor = clamp(x + dx / mapScale, (5 - mapX) / mapScale + before,
+                         (w - 5 - mapX) / mapScale - (width - before));
+    ctx.fillText(text, anchor, y + dy / mapScale);
   }
   mapHits.length = 0;
   // Use compact sprites on the grid so each car in the double-file rows is visible.
   const spriteSize = track.car_scale * Math.min(
     Math.max(0.78, 0.46 / mapScale), 0.25 + (state?.time ?? 0) * 0.35,
   );
-  const laneSpacing = ASPHALT_WIDTH / (2 * track.on_track_limit);
-  const spriteWidth = Math.min(spriteSize, laneSpacing * track.car_width / (track.lane_width * 7.4));
+  const spriteWidth = Math.min(spriteSize, view.laneWidth * track.car_width / (mapScale * track.lane_width * 7.4));
   for (const car of cars) {
-    const [x, y, angle] = mapPosition(car.visualY, car.x);
-    sprite(ctx, car, x, y, angle, spriteSize, spriteWidth);
+    const [x, y, tangent, pixelsPerMeter] = mapPosition(car.visualY, car.x, view);
+    sprite(ctx, car, x, y, carHeading(car, tangent, pixelsPerMeter, view), spriteSize, spriteWidth);
     drawServiceRing(ctx, car, x, y, mapScale, 5.5);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
   }
   for (const car of cars.filter(focused)) {
-    drawClearance(ctx, car, (distance, lane) => mapPosition(distance, lane).slice(0, 2), 0.7);
+    drawClearance(ctx, car, (distance, lane) => mapPosition(distance, lane, view).slice(0, 2), 0.7);
   }
   if (leader) {
-    const [x, y] = mapPosition(leader.visualY, leader.x);
+    const [x, y] = mapPosition(leader.visualY, leader.x, view);
     leaderRing(ctx, x, y, mapScale, 5);
   }
   ctx.restore();
@@ -852,24 +906,26 @@ function drawLeaderCamera(cars, leader) {
   if (!leader || w <= 0 || h <= 0) return;
 
   // Keep the overview's orientation and pan the crop around the leader.
-  const [leadX, leadY, heading] = mapPosition(leader.visualY, leader.x);
-  const zoom = Math.min(w, h) / 19;
+  const zoom = Math.min(w, h) / 58;
+  const view = { scale: zoom, roadWidth: ASPHALT_PX * CAMERA_RATIO, laneWidth: LANE_WIDTH_PX * CAMERA_RATIO };
+  const [leadX, leadY, tangent, pixelsPerMeter] = mapPosition(leader.visualY, leader.x, view);
   ctx.save();
   ctx.translate(w / 2, h / 2);
   ctx.scale(zoom, zoom);
   ctx.translate(-leadX, -leadY);
-  drawCircuit(ctx);
+  drawCircuit(ctx, view);
+  drawSlipstream(ctx, cars, view);
 
   const nearbySize = 1.65 * track.car_scale / zoom;
   for (const car of cars) {
     if (car.id === leader.id) continue;
-    const [x, y, angle] = mapPosition(car.visualY, car.x);
+    const [x, y, tangent, pixelsPerMeter] = mapPosition(car.visualY, car.x, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
-    sprite(ctx, car, x, y, angle, nearbySize, nearbySize * 0.63);
+    sprite(ctx, car, x, y, carHeading(car, tangent, pixelsPerMeter, view), nearbySize, nearbySize * 0.63);
     drawServiceRing(ctx, car, x, y, zoom, 8);
   }
   const leadSize = 2.8 * track.car_scale / zoom;
-  sprite(ctx, leader, leadX, leadY, heading, leadSize, leadSize * 0.63);
+  sprite(ctx, leader, leadX, leadY, carHeading(leader, tangent, pixelsPerMeter, view), leadSize, leadSize * 0.63);
   leaderRing(ctx, leadX, leadY, zoom, 12);
   drawServiceRing(ctx, leader, leadX, leadY, zoom, 16);
   ctx.restore();
@@ -1075,7 +1131,7 @@ for (const [id, hits] of [["map", mapHits], ["strip", stripHits]]) {
     hoveredCar = car?.id;
     if (car) {
       const details = pitStatus(car);
-      tip.textContent = `#${car.number} ${car.model}\n${(car.v * 3.6).toFixed(0)} km/h · x ${car.x.toFixed(2)} · ${car.y.toFixed(1)} m\n${car.tire_temp.toFixed(1)}°C · Grip ${percent(car.tire_grip)} · Fuel ${percent(car.fuel_frac)}`
+      tip.textContent = `#${car.number} ${car.model}\n${(car.v * 3.6).toFixed(0)} km/h · x ${car.x.toFixed(2)} · ${car.y.toFixed(1)} m\n${car.tire_temp.toFixed(1)}°C · Grip ${percent(car.tire_grip, 1)} · Fuel ${percent(car.fuel_frac)}`
         + (details ? `\n${details}` : "");
     } else if (id === "strip" && stripGeometry && x >= stripGeometry.left && x <= stripGeometry.right) {
       const { left, right, start, span } = stripGeometry;

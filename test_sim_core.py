@@ -60,6 +60,7 @@ class SimulationTests(unittest.TestCase):
         sim.step()
         np.testing.assert_allclose(sim.x, [-1 + MAX_LAT_RATE * DT, 1 - MAX_LAT_RATE * DT])
         self.assertIsInstance(sim.snapshot()["cars"][0]["x"], float)
+        self.assertAlmostEqual(sim.snapshot()["cars"][0]["vx"], MAX_LAT_RATE)
         sim.step(9)
         np.testing.assert_array_equal(sim.x, [0.0, 0.0])
 
@@ -93,6 +94,21 @@ class SimulationTests(unittest.TestCase):
         sim.step(65)
         self.assertGreater(sim.progress[0], sim.progress[1])
         self.assert_headway(sim)
+
+    def test_drivers_can_pass_on_either_side_and_export_actual_tow(self):
+        for side in (-1, 1):
+            sim = Simulation(2, 0)
+            sim.progress[:] = [500, 520]
+            sim.x[:] = 0
+            sim.speed[:] = sim.integrated_speed[:] = [55, 35]
+            sim.driver_style[0, 1] = 0.6 * side
+            sim.step()
+            self.assertEqual(sim.target_x[0], side)
+            car = next(car for car in sim.snapshot()["cars"] if car["id"] == "HY-1")
+            self.assertEqual(car["sigma_air"], 1.04)
+            sim.step(85)
+            self.assertGreater(sim.progress[0], sim.progress[1])
+            self.assert_headway(sim)
 
     def test_cosine_apex_and_surface_geometry(self):
         np.testing.assert_allclose(sector_at(np.array([1050, 1200, 1350, 1500]))[1],
@@ -190,6 +206,7 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(sim.warnings[0], 1)
         self.assertEqual(sim.overshoots, 1)
         self.assertAlmostEqual(sim.speed[0], (90 - braking * DT) * TRACTION_SCRUB)
+        self.assertGreater(sim.snapshot()["cars"][0]["decel"], 5)
 
     def test_an_overcommitted_pass_can_still_trigger_traction_loss(self):
         sim = Simulation(2, 0)
