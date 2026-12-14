@@ -4,6 +4,7 @@
   const HORIZON = 140;
   const COCKPIT_EXTERIOR_GAIN = 0.36;
   const ONBOARD_TITLE = /on.?board|in.?car|cockpit|driver.?view|\bpov\b/i;
+  const NON_COCKPIT_TITLE = /track.?side|fly.?by|pass.?by|exterior|external|off.?board|gameplay|sim.?racing|gran turismo|assetto corsa|iracing|forza motorsport|le mans ultimate/i;
   const rosterOrder = new Intl.Collator(undefined, { numeric: true });
   const RATIOS = [3.10, 2.35, 1.85, 1.50, 1.25, 1.06];
   const PROFILES = {
@@ -11,11 +12,20 @@
     Alpine: "alpine_v6", Peugeot: "peugeot_v6", Aston: "aston_v12", Genesis: "genesis_v8",
     Porsche: "porsche_v8",
   };
+  const GT3_PROFILES = {
+    Porsche: "porsche_gt3", Ferrari: "ferrari_gt3", Ford: "ford_gt3", Corvette: "corvette_gt3",
+    Lexus: "lexus_gt3", Aston: "aston_gt3", McLaren: "mclaren_gt3", BMW: "bmw_gt3",
+    "Mercedes-AMG": "mercedes_gt3", Lamborghini: "lamborghini_gt3",
+  };
   const HYBRIDS = new Set(["Toyota", "BMW", "Ferrari", "Cadillac", "Alpine", "Peugeot", "Genesis"]);
   const TIMBRES = {
     toyota_v6: [110, 0.67], bmw_v8: [131, 0.62], ferrari_v6: [123, 0.78],
     cadillac_v8: [100, 0.48], alpine_v6: [115, 0.73], peugeot_v6: [104, 0.64],
-    aston_v12: [166, 0.82], gt3_mix: [96, 0.59], porsche_v8: [126, 0.57], genesis_v8: [120, 0.63],
+    aston_v12: [166, 0.82], generic_gt3: [96, 0.59], porsche_v8: [126, 0.57], genesis_v8: [120, 0.63],
+    porsche_gt3: [134, 0.74, 3], ferrari_gt3: [120, 0.68, 3], ford_gt3: [112, 0.56],
+    corvette_gt3: [126, 0.68], lexus_gt3: [112, 0.59], aston_gt3: [104, 0.55],
+    mclaren_gt3: [121, 0.58], bmw_gt3: [112, 0.54, 3], mercedes_gt3: [104, 0.51],
+    lamborghini_gt3: [140, 0.76, 5],
   };
   const clamp = (value, low, high) => Math.max(low, Math.min(value, high));
   const target = (param, value, time, ease = 0.08) => param.setTargetAtTime(value, time, ease);
@@ -47,7 +57,7 @@
   }
 
   function profile(car) {
-    return car.class === "HY" ? PROFILES[make(car)] || "bmw_v8" : "gt3_mix";
+    return car.class === "HY" ? PROFILES[make(car)] || "generic_hy" : GT3_PROFILES[make(car)] || "generic_gt3";
   }
 
   function gearbox(speed, category, gear) {
@@ -64,6 +74,49 @@
     return hash % count;
   }
 
+  function steadyOnboardLoop(ctx, buffer) {
+    // A harvested lap can contain its own gear changes and brake squeal.
+    // Loop the most stable 400 ms and let the simulation control the revs.
+    const rate = buffer.sampleRate, frameSize = Math.round(0.05 * rate), span = 8;
+    const input = buffer.getChannelData(0);
+    const frames = [];
+    for (let begin = 0; begin + frameSize <= input.length; begin += frameSize) {
+      let power = 0, difference = 0;
+      for (let i = begin + 1; i < begin + frameSize; i++) {
+        power += input[i] ** 2;
+        difference += (input[i] - input[i - 1]) ** 2;
+      }
+      frames.push({ rms: Math.sqrt(power / (frameSize - 1)), brightness: Math.sqrt(difference / Math.max(power, 1e-12)) });
+    }
+    const floor = Math.max(0.018, 0.24 * Math.max(...frames.map(frame => frame.rms)));
+    let best = -1, bestScore = Infinity;
+    for (let i = 0; i + span <= frames.length; i++) {
+      const window = frames.slice(i, i + span);
+      const levels = window.map(frame => frame.rms), tones = window.map(frame => frame.brightness);
+      const quietest = Math.min(...levels);
+      const level = quietest / Math.max(...levels), tone = Math.min(...tones) / Math.max(...tones);
+      if (quietest < floor || level < 0.65 || tone < 0.79) continue;
+      const score = (1 - level) + 2 * (1 - tone);
+      if (score < bestScore) {
+        best = i;
+        bestScore = score;
+      }
+    }
+    if (best < 0) return null;
+    const start = best * frameSize, end = start + span * frameSize, fade = Math.round(0.025 * rate);
+    const loop = ctx.createBuffer(buffer.numberOfChannels, end - start - fade, rate);
+    for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+      const source = buffer.getChannelData(channel), output = loop.getChannelData(channel);
+      const tail = output.length - fade;
+      output.set(source.subarray(start + fade, end - fade));
+      for (let i = 0; i < fade; i++) {
+        const mix = (1 - Math.cos(Math.PI * i / (fade - 1))) / 2;
+        output[tail + i] = source[end - fade + i] * (1 - mix) + source[start + i] * mix;
+      }
+    }
+    return loop;
+  }
+
   function synthesize(ctx, key, state, loop) {
     const hz = 22050;
     const ev = state === "ev_whine", limiter = state === "pit_limiter";
@@ -71,10 +124,10 @@
     const duration = loop ? 1 : flyby ? 1.2 : 0.55;
     const buffer = ctx.createBuffer(1, Math.round(hz * duration), hz);
     const samples = buffer.getChannelData(0);
-    const [frequency, tone] = TIMBRES[key] || TIMBRES.bmw_v8;
+    const [frequency, tone, firingsPerRev] = TIMBRES[key] || TIMBRES.bmw_v8;
     const off = state === "int_off_throttle";
     const road = state === "cabin_road";
-    const firingOrder = key === "aston_v12" ? 6 : key.endsWith("v6") ? 3 : 4;
+    const firingOrder = firingsPerRev ?? (key === "aston_v12" ? 6 : key.endsWith("v6") ? 3 : 4);
     const tau = 2 * Math.PI, sin = Math.sin;
     let seed = 1979, lowNoise = 0;
     for (let i = 0; i < samples.length; i++) {
@@ -132,26 +185,34 @@
 
     request(key, state, id) {
       const signature = key + ":" + state + ":" + id;
-      return this.manifest.then(manifest => {
+      return this.manifest.then(async manifest => {
         const entries = key === "shared" ? [manifest?.events?.[state]] : manifest?.profiles?.[key]?.[state];
         if (!Array.isArray(entries)) return null;
-        // Older manifests could tag an ambiguous trackside source as interior.
-        const clips = state.startsWith("int_") ? entries.filter(clip =>
-          clip?.perspective === "onboard" || ONBOARD_TITLE.test(clip?.title || "")) : entries;
+        const clips = state.startsWith("int_") || key === "shared" ? entries.filter(clip =>
+          (!clip?.perspective || clip.perspective === "onboard") && ONBOARD_TITLE.test(clip?.title || "")
+          && !NON_COCKPIT_TITLE.test(clip?.title || "")) : entries;
         if (!clips.length) return null;
-        const file = clips[variation(id + state, clips.length)]?.file;
-        if (typeof file !== "string" || !/^[a-z0-9_-]+\.wav$/i.test(file)) return null;
-        if (!this.files.has(file)) {
-          const decoded = fetch("/static/audio/" + file)
-            .then(r => r.ok ? r.arrayBuffer() : null)
-            .then(data => data && this.ctx.decodeAudioData(data))
-            .catch(() => null);
-          this.files.set(file, decoded);
+        const first = variation(id + state, clips.length);
+        const cockpit = state === "int_on_throttle";
+        for (let i = 0; i < clips.length; i++) {
+          const file = clips[(first + i) % clips.length]?.file;
+          if (typeof file !== "string" || !/^[a-z0-9_-]+\.wav$/i.test(file)) continue;
+          const asset = cockpit ? "cockpit:" + file : file;
+          if (!this.files.has(asset)) {
+            const decoded = fetch("/static/audio/" + file)
+              .then(r => r.ok ? r.arrayBuffer() : null)
+              .then(data => data && this.ctx.decodeAudioData(data))
+              .then(buffer => buffer && cockpit ? steadyOnboardLoop(this.ctx, buffer) : buffer)
+              .catch(() => null);
+            this.files.set(asset, decoded);
+          }
+          const buffer = await this.files.get(asset);
+          if (buffer) {
+            this.ready.set(signature, buffer);
+            return buffer;
+          }
         }
-        return this.files.get(file).then(buffer => {
-          if (buffer) this.ready.set(signature, buffer);
-          return buffer;
-        });
+        return null;
       }).catch(() => null);
     }
 
@@ -168,10 +229,12 @@
       this.ctx = samples.ctx;
       this.bus = bus;
       this.rate = 1;
-      this.cockpit = state.startsWith("int_");
+      this.cockpit = state === "int_on_throttle";
       this.parts = new Set();
       this.closed = false;
       this.swap(samples.fallback(key, state, true), false);
+      // The combustion bed has no baked-in lift or downshift and stays audible under braking.
+      if (state === "int_off_throttle" || state === "cabin_road") return;
       samples.request(key, state, id).then(buffer => {
         if (buffer && !this.closed) this.swap(buffer, true);
       });
@@ -225,6 +288,11 @@
       this.closed = true;
       for (const part of this.parts) this.stopPart(part, now, 0.18);
     }
+  }
+
+  function engineLoad(car) {
+    const braking = clamp((car.decel || 0) / 13, 0, 1);
+    return clamp(car.throttle ?? (1 - braking), 0, 1) * (1 - braking);
   }
 
   class RaceAudio {
@@ -347,7 +415,8 @@
 
     releaseSlot(slot, now) {
       if (!slot.carId) return;
-      slot.loop.stop(now);
+      slot.chase.loop.stop(now);
+      slot.engine.loop.stop(now);
       target(slot.gain.gain, 0, now, 0.035);
       const retiredGain = slot.gain;
       setTimeout(() => retiredGain.disconnect(), 220);
@@ -396,22 +465,20 @@
     blendOnboard(car, drive, paused, now) {
       const voice = this.onboardVoice(car, now);
       const limited = car.pit_phase !== "race" && (car.pit_phase !== "entry" || car.v * 3.6 <= 61);
-      const state = drive.ev ? "ev_whine" : limited ? "pit_limiter" : "drive";
-      const braking = clamp((car.decel || 0) / 13, 0, 1);
-      const throttle = clamp(car.throttle ?? (1 - braking), 0, 1);
-      const demand = throttle * (1 - braking);
+      const state = drive.ev ? "ev_whine" : car.pit_phase === "service" ? "service" : limited ? "pit_limiter" : "drive";
+      const demand = engineLoad(car);
       const roadSpeed = clamp(car.v / 85, 0, 1);
       const revWeight = clamp((drive.rpm - 3600) / 2600, 0, 1);
-      const recorded = 0.94 * revWeight ** 2 * (3 - 2 * revWeight);
+      const recorded = 0.68 * revWeight ** 2 * (3 - 2 * revWeight);
       target(voice.cabin.frequency, 1250 + 1650 * roadSpeed + 650 * demand, now, 0.11);
       target(voice.transmission.frequency, 175 + car.v * (7.5 + 0.38 * drive.gear), now, 0.075);
-      target(voice.whine.gain, !paused && state === "drive" ? roadSpeed * (0.022 + 0.018 * braking) : 0, now);
+      target(voice.whine.gain, !paused && state === "drive" ? roadSpeed * (0.009 + 0.009 * demand) : 0, now);
       target(voice.road.gain.gain, paused ? 0 : 0.18 * roadSpeed ** 1.25, now, 0.11);
       voice.road.loop.pitch(0.7 + 0.6 * roadSpeed, now);
       const channels = {
         int_on_throttle: state === "drive" ? demand : 0,
-        int_off_throttle: state === "drive" ? 1 - demand : 0,
-        pit_limiter: state === "pit_limiter" ? (car.v < 0.3 ? 0.32 : 1) : 0,
+        int_off_throttle: state === "drive" ? 0.32 + 0.58 * (1 - demand) : state === "pit_limiter" ? 0.35 : 0,
+        pit_limiter: state === "pit_limiter" ? (car.v < 0.3 ? 0.26 : 0.72) : 0,
         ev_whine: state === "ev_whine" ? 0.8 : 0,
       };
       for (const [name, weight] of Object.entries(channels)) {
@@ -461,8 +528,10 @@
       filter.frequency.value = 4000;
       filter.Q.value = 0.4;
       filter.connect(stereo).connect(gain).connect(this.exterior);
-      Object.assign(slot, { carId: car.id, filter, stereo, gain, absentSince: null,
-        loop: new AudioLoop(this.samples, profile(car), "ext_chase", car.id, filter) });
+      const key = profile(car);
+      const chase = this.channel(filter, key, "ext_chase", car.id);
+      const engine = this.channel(filter, key, "int_off_throttle", car.id);
+      Object.assign(slot, { carId: car.id, filter, stereo, gain, absentSince: null, chase, engine });
       this.samples.request(profile(car), "ext_flyby", car.id);
     }
 
@@ -485,16 +554,21 @@
           if (slot) this.openSlot(slot, car);
         }
         const doppler = clamp(1 + dv / 343, 0.70, 1.30);
+        const drive = this.drives.get(car.id), ice = !drive.ev && car.pit_phase !== "service";
         if (slot) {
           target(slot.gain.gain, attenuation(d), now, 0.08);
           target(slot.stereo.pan, pan, now);
           target(slot.filter.frequency, ds > 0 ? 2200 : 6500, now);
-          slot.loop.pitch(this.drives.get(car.id).rpm / 7100 * doppler, now);
+          const demand = engineLoad(car), pitch = drive.rpm / 7100 * doppler;
+          target(slot.chase.gain.gain, ice ? 0.25 + 0.40 * demand : 0, now);
+          target(slot.engine.gain.gain, ice ? 0.34 + 0.21 * (1 - demand) : 0, now);
+          slot.chase.loop.pitch(pitch, now);
+          slot.engine.loop.pitch(pitch, now);
         }
         const previous = this.passes.get(car.id);
         const side = ds === 0 ? previous?.side : Math.sign(ds);
         let last = previous?.last ?? -Infinity;
-        if (previous?.side && side && side !== previous.side && Math.abs(dv) > 12 && now - last > 0.7) {
+        if (ice && previous?.side && side && side !== previous.side && Math.abs(dv) > 12 && now - last > 0.7) {
           this.oneShot(profile(car), "ext_flyby", car.id, Math.min(0.55, 0.18 + attenuation(d)), pan, doppler);
           last = now;
         }

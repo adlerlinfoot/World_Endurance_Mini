@@ -26,11 +26,22 @@ SEARCHES = {
     "toyota_v6": "Toyota GR010 Hybrid pure sound testing onboard",
     "bmw_v8": "BMW M Hybrid V8 pure sound testing onboard",
     "ferrari_v6": "Ferrari 499P pure sound testing onboard",
-    "cadillac_v8": "Cadillac V-Series.R pure sound Monza Sebring testing",
+    "cadillac_v8": "Cadillac V-Series.R cockpit pure sound WEC onboard lap Le Mans",
     "alpine_v6": "Alpine A424 pure sound testing onboard",
     "peugeot_v6": "Peugeot 9X8 pure sound testing onboard",
     "aston_v12": "Aston Martin Valkyrie LMH pure sound testing onboard",
+    "genesis_v8": "Genesis GMR-001 pure sound WEC onboard lap",
     "gt3_mix": "LMGT3 Porsche 911 GT3 R Ferrari 296 GT3 pure sound onboard",
+    "porsche_gt3": "Porsche 911 GT3 R LMGT3 FIA WEC onboard cockpit Le Mans",
+    "ferrari_gt3": "Ferrari 296 GT3 LMGT3 pure sound onboard cockpit lap",
+    "ford_gt3": "Ford Mustang GT3 pure sound onboard cockpit lap",
+    "corvette_gt3": "Corvette Z06 GT3.R pure sound onboard cockpit lap",
+    "lexus_gt3": "Lexus RC F GT3 pure sound onboard cockpit lap",
+    "aston_gt3": "Aston Martin Vantage GT3 pure sound onboard cockpit lap",
+    "mclaren_gt3": "McLaren 720S GT3 pure sound onboard cockpit lap",
+    "bmw_gt3": "BMW M4 GT3 pure sound onboard cockpit lap",
+    "mercedes_gt3": "Mercedes-AMG GT3 pure sound onboard cockpit lap",
+    "lamborghini_gt3": "Lamborghini Huracan GT3 EVO2 pure sound onboard cockpit lap",
     "pit_and_ev": "LMDh pit stop electric mode bump start pure sound",
 }
 MODEL_TITLES = {
@@ -43,13 +54,31 @@ MODEL_TITLES = {
         "alpine_v6": r"A424|Alpine.{0,35}Hypercar",
         "peugeot_v6": r"9X8|Peugeot.{0,35}Hypercar",
         "aston_v12": r"Valkyrie|Aston Martin.{0,35}Hypercar",
+        "genesis_v8": r"GMR[ -]?001",
         "gt3_mix": r"GT[ -]?3|296|911|Corvette.{0,20}Z06",
+        "porsche_gt3": r"(?:Porsche|911).*GT3\s*R\b",
+        "ferrari_gt3": r"296\s*(?:LM)?GT3",
+        "ford_gt3": r"Mustang\s*(?:LM)?GT3",
+        "corvette_gt3": r"Z06\s*(?:LM)?GT3[ .]*R\b",
+        "lexus_gt3": r"RC\s*F\s*(?:LM)?GT3",
+        "aston_gt3": r"Vantage\s*(?:AMR\s*)?(?:LM)?GT3",
+        "mclaren_gt3": r"720S\s*(?:LM)?GT3",
+        "bmw_gt3": r"M4\s*(?:LM)?GT3",
+        "mercedes_gt3": r"Mercedes[ -]AMG\s*(?:LM)?GT3",
+        "lamborghini_gt3": r"Hurac[aá]n\s*(?:LM)?GT3",
         "pit_and_ev": r"pit|electric|hybrid|start",
     }.items()
 }
 ONBOARD_REFERENCES = {
     "porsche_v8": ("https://www.youtube.com/watch?v=CJikKb2x7jQ", "https://www.youtube.com/watch?v=mFCIXcsflAg"),
     "toyota_v6": ("https://www.youtube.com/watch?v=N2yoZjeZ3Xo",),
+    "cadillac_v8": ("https://www.youtube.com/watch?v=rTKgR0OhGA0",),
+    "alpine_v6": ("https://www.youtube.com/watch?v=cGHjUYQk1y8",),
+    "peugeot_v6": ("https://www.youtube.com/watch?v=ZhFM_yxZhmA",),
+    "aston_v12": ("https://www.youtube.com/watch?v=-gmn3towcUo",),
+    "porsche_gt3": ("https://www.youtube.com/watch?v=4RIcTgp2LL4",),
+    "ferrari_gt3": ("https://www.youtube.com/watch?v=NjZZfmR5WeQ",),
+    "corvette_gt3": ("https://www.youtube.com/watch?v=Deo6S5ucjOk",),
 }
 STATES = ("int_on_throttle", "int_off_throttle", "ext_chase", "ext_flyby")
 EVENTS = ("ev_whine", "ice_bump_start", "pit_limiter", "gear_grind_fault")
@@ -82,6 +111,14 @@ class Slice:
     start: int
     end: int
     score: float
+
+
+def source_perspective(title):
+    if TRACKSIDE.search(title):
+        return "trackside"
+    if ONBOARD.search(title) and not REJECTED.search(title):
+        return "onboard"
+    return "unknown"
 
 
 def yt_dlp(arguments, *, browser_cookies, timeout):
@@ -219,7 +256,9 @@ def analyze(source, *, shared=False):
     energy = librosa.feature.rms(y=audio, frame_length=FRAME, hop_length=HOP, center=False)[0]
     centroids = librosa.feature.spectral_centroid(S=magnitude, sr=SAMPLE_RATE, n_fft=FRAME)[0]
     title = source.title.lower()
-    perspective = "onboard" if ONBOARD.search(title) else "trackside" if TRACKSIDE.search(title) else "unknown"
+    perspective = source_perspective(title)
+    if shared and perspective != "onboard":
+        return audio, {}
     buckets = defaultdict(list)
     for seconds in WINDOWS:
         samples = round(SAMPLE_RATE * seconds)
@@ -269,8 +308,7 @@ def save_clip(output, filename, candidate, audio, *, loop):
     temporary.replace(filepath)
     return {
         "file": filename, "source": candidate.source.reference, "title": candidate.source.title,
-        "perspective": "onboard" if ONBOARD.search(candidate.source.title) else
-                       "trackside" if TRACKSIDE.search(candidate.source.title) else "unknown",
+        "perspective": source_perspective(candidate.source.title),
         "start_seconds": round(candidate.start / SAMPLE_RATE, 3),
         "duration_seconds": round(len(samples) / SAMPLE_RATE, 3),
     }
@@ -305,10 +343,9 @@ def build_manifest(keys, output, local, *, ffmpeg=None, browser_cookies=True):
     def valid_profile_clip(key, state, clip):
         if not available(clip):
             return False
-        if not str(clip.get("source", "")).startswith("https://www.youtube.com/"):
-            return True
         title = clip.get("title") or ""
-        return bool(MODEL_TITLES[key].search(title) and (not state.startswith("int_") or ONBOARD.search(title)))
+        return bool(MODEL_TITLES[key].search(title)
+                    and (not state.startswith("int_") or source_perspective(title) == "onboard"))
 
     profiles = {
         key: {state: [clip for clip in states.get(state, []) if valid_profile_clip(key, state, clip)]
@@ -322,6 +359,8 @@ def build_manifest(keys, output, local, *, ffmpeg=None, browser_cookies=True):
             audio_by_source = {}
             try:
                 for source in local.get(key) or download_sources(key, Path(directory), browser_cookies, ffmpeg):
+                    if not MODEL_TITLES[key].search(source.title):
+                        continue
                     try:
                         samples, candidates = analyze(source, shared=key == "pit_and_ev")
                     except (ValueError, RuntimeError, OSError) as error:
