@@ -1,10 +1,12 @@
 """Regression tests for the cyclic headway constraint and repeatable experiments."""
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from sim_core import (
+    FCY_SPEED, PUNCTURE_SPEED, REPAIR_SECONDS, PaceMode, Problem,
     BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, DT, LANE_LIMIT, LOOKAHEAD,
     MAX_LAT_RATE, MIN_HEADWAY, ON_TRACK_LIMIT, PIT_ENTRY, PIT_EXIT, PIT_EXIT_HOLD, PIT_LIMIT,
     PIT_MERGE_X, PIT_SPEED_LINE,
@@ -322,6 +324,203 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(sim.pit_phase[0], PitPhase.WAIT)
         sim._prepare_pits(np.array([40, 20]), np.array([[np.inf, TRACK_LENGTH - 20], [20, np.inf]]))
         self.assertEqual(sim.pit_phase[0], PitPhase.EXIT)
+
+
+class RaceIncidentTests(unittest.TestCase):
+    class FixedRandom:
+        def __init__(self, value):
+            self.value = value
+
+        def random(self):
+            return self.value
+
+    def test_manufacturer_liveries_and_variation(self):
+        from sim_core import ARCHETYPES
+
+        full = Simulation(24, 10)
+        by_number = {entry.number: (i, entry) for i, entry in enumerate(full.entries)}
+        for numbers in (("7", "8"), ("15", "20"), ("50", "51", "83"), ("12", "38", "101"),
+                        ("35", "36"), ("007", "009"), ("93", "94"), ("17", "19")):
+            for number in numbers:
+                i, entry = by_number[number]
+                spec = ARCHETYPES[entry.model]
+                np.testing.assert_allclose(full.archetype_factors[i], [spec.launch, spec.wear, spec.hazard])
+                self.assertAlmostEqual(full.parameters[i, 0], CLASSES["HY"].top_speed * spec.top_speed, delta=0.29)
+        self.assertLess(full.archetype_factors[by_number["8"][0], 2], full.archetype_factors[by_number["19"][0], 2])
+        for number in ("85", "21", "33", "27", "31"):
+            self.assertIn(by_number[number][1].model, ARCHETYPES)
+
+    def test_pace_modes_and_fuel_stretch(self):
+        sim = Simulation(2, 1)
+        sim.progress[:] = [500, 540, 1480]
+        sim.x[:] = 0
+        sim.step()
+        self.assertEqual(sim.pace_mode[0], PaceMode.PUSH)
+
+        corner = next(s for s in SEGMENTS if s.name == "Mulsanne Corner Hairpin")
+        sim.progress[:] = [corner.start + 15, 1000, corner.start + 31]
+        sim.x[:] = 0
+        sim.step()
+        self.assertEqual(sim.pace_mode[0], PaceMode.SAVE)
+
+        solo = Simulation(1, 0)
+        solo.progress[0] = PIT_ENTRY - 280
+        solo.fuel_frac[0] = 0.067
+        solo.step()
+        self.assertEqual(solo.pace_mode[0], PaceMode.SAVE)
+        self.assertAlmostEqual(solo.stretch_until[0], PIT_ENTRY + TRACK_LENGTH)
+        self.assertFalse(solo.pit_armed[0])
+        solo.progress[0] = TRACK_LENGTH + PIT_ENTRY
+        solo.step()
+        self.assertEqual(solo.pit_phase[0], PitPhase.ENTRY)
+        self.assertEqual(solo.pace_mode[0], PaceMode.PUSH)
+
+    def test_gap_building_lifts_when_both_passing_lanes_are_blocked(self):
+        chicane = next(s for s in SEGMENTS if s.name.startswith("Forza"))
+        observed = []
+        for distance in (930, 105):
+            sim = Simulation(4, 0)
+            sim.progress[:] = chicane.start - distance + np.array([0, 44, 12, 12])
+            sim.x[:] = sim.target_x[:] = [0, 0, -1, 1]
+            sim.speed[:] = sim.integrated_speed[:] = [55, 49, 55, 55]
+            sim.step()
+            self.assertEqual(sim.pass_leader[0], -1)
+            observed.append(sim.speed[0])
+        self.assertGreater(observed[0], 55)
+        self.assertLess(observed[1], 55)
+
+    def test_pace_changes_fuel_and_wear_by_the_specified_multipliers(self):
+        sim = Simulation(3, 0)
+        sim.pace_mode[:] = [PaceMode.STANDARD, PaceMode.PUSH, PaceMode.SAVE]
+        sim._update_stints(np.full(3, 10.), np.zeros(3, dtype=bool), np.full(3, np.inf), np.full(3, 30.))
+        ratios = np.array([1.0, 1.22, 0.82])
+        fuel = (1 - sim.fuel_frac) / sim.fuel_per_m
+        wear = sim.tire_wear / sim.archetype_factors[:, 1]
+        np.testing.assert_allclose(fuel / fuel[0], ratios)
+        np.testing.assert_allclose(wear / wear[0], ratios)
+
+    def test_seeded_poisson_events_respect_the_mechanical_toggle(self):
+        enabled = [Simulation(4, 0, seed=42, problems_enabled=True) for _ in range(2)]
+        disabled = Simulation(4, 0, seed=42)
+        with patch("sim_core.MECHANICAL_RATE", 1000):
+            for sim in (*enabled, disabled):
+                sim.progress += 600
+                sim.step()
+        self.assertEqual(enabled[0].snapshot(), enabled[1].snapshot())
+        self.assertEqual(len(enabled[0].incidents), 4)
+        self.assertFalse(disabled.incidents)
+
+    def test_mechanical_puncture_forces_tires_and_adds_repairs(self):
+        sim = Simulation(1, 0)
+        sim.progress[0] = PIT_ENTRY + 2
+        sim.speed[0] = sim.integrated_speed[0] = 75
+        sim.repair[0] = True
+        sim._mechanical_event(0, Problem.PUNCTURE)
+        sim.step()
+        self.assertLessEqual(sim.speed[0], PUNCTURE_SPEED)
+        self.assertEqual(sim.pit_phase[0], PitPhase.ENTRY)
+        for _ in range(round(90 / DT)):
+            sim.step()
+            if sim.pit_phase[0] == PitPhase.SERVICE:
+                break
+        self.assertEqual(sim.pit_phase[0], PitPhase.SERVICE)
+        self.assertTrue(sim.pit_fresh_tires[0])
+        self.assertGreater(sim.pit_total[0], REPAIR_SECONDS + TIRE_SERVICE_SECONDS - 1)
+        sim.step(round(45 / DT))
+        self.assertEqual(sim.problem[0], Problem.NONE)
+        self.assertFalse(sim.repair[0])
+        self.assertEqual(sim.pit_stops[0], 1)
+
+    def test_hybrid_reset_and_brake_fade_clear(self):
+        normal, affected = Simulation(1, 0), Simulation(1, 0)
+        for sim in (normal, affected):
+            sim.progress[0] = 380
+            sim.speed[0] = sim.integrated_speed[0] = 35
+        affected._mechanical_event(0, Problem.HYBRID_RESET)
+        normal.step()
+        affected.step()
+        self.assertAlmostEqual(affected.speed[0] - 35, (normal.speed[0] - 35) * 0.75)
+        affected.step(round(18 / DT))
+        self.assertEqual(affected.problem[0], Problem.NONE)
+
+        sim = Simulation(1, 0)
+        corner = next(s for s in SEGMENTS if s.name == "Dunlop Chicane")
+        sim.progress[0] = corner.start - 1
+        sim.speed[0] = sim.integrated_speed[0] = 45
+        sim._mechanical_event(0, Problem.BRAKE_FADE)
+        sim.step(3)
+        self.assertGreater(sim.tire_temp[0], 110)
+        self.assertEqual(sim.runoff_x[0], 1.85)
+        sim.step(round(3 / DT))
+        self.assertEqual(sim.problem[0], Problem.NONE)
+
+    def test_terminal_failure_excludes_leader_and_expires_local_yellow(self):
+        sim = Simulation(2, 0)
+        sim.progress[:] = [1150, 1100]
+        sim.speed[:] = sim.integrated_speed[:] = 52
+        sim._mechanical_event(0, Problem.TERMINAL_DNF)
+        sim.step()
+        self.assertLessEqual(sim.speed[1], FCY_SPEED)
+        self.assertEqual(sim.snapshot()["leader_id"], "HY-2")
+        self.assertEqual(sim.snapshot()["local_yellows"][0]["y"], 1150)
+        sim.step(round(12 / DT))
+        self.assertEqual(sim.x[0], -1.95)
+        self.assertEqual(sim.speed[0], 0)
+        self.assertFalse(sim.snapshot()["local_yellows"])
+
+    def test_crash_detection_respects_switch_and_cooldown(self):
+        for enabled in (False, True):
+            sim = Simulation(2, 0, crashes_enabled=enabled)
+            sim.progress[:] = [12000, 12005]
+            sim.x[:] = 0
+            sim.speed[:] = sim.integrated_speed[:] = 55
+            sim.impact_rng = self.FixedRandom(0.2)
+            sim.step(2)
+            self.assertEqual(len(sim.incidents), int(enabled))
+            if enabled:
+                self.assertEqual(sim.incidents[-1]["kind"], "rub")
+                np.testing.assert_allclose(sim.aero, 0.96)
+                self.assertGreater(sim.impact_until[0], sim.time)
+
+    def test_higher_impact_outcomes_spin_pileup_and_retirement(self):
+        for roll, kind, fcy in ((0.0, "spin", 0), (0.55, "pileup", 25), (0.99, "fireball", 35)):
+            with self.subTest(kind=kind):
+                sim = Simulation(2, 0, crashes_enabled=True)
+                sim.progress[:] = [600, 606]
+                sim.x[:] = 0
+                sim.speed[:] = sim.integrated_speed[:] = [89, 34]
+                sim.impact_rng = self.FixedRandom(roll)
+                sim.step()
+                state = sim.snapshot()
+                self.assertIn(kind, [event["kind"] for event in state["incidents"]])
+                self.assertAlmostEqual(state["fcy_remaining"], max(0.0, fcy - DT))
+                if kind == "spin":
+                    sim.step(round(1 / DT))
+                    np.testing.assert_allclose(np.abs(sim.x), 1.85)
+                    np.testing.assert_allclose(sim.speed, 12)
+                    np.testing.assert_allclose(sim.damage_grip, 0.88)
+                elif kind == "pileup":
+                    self.assertTrue(all(sim.repair & sim.pit_armed))
+                    self.assertTrue(all(sim.speed <= FCY_SPEED))
+                else:
+                    self.assertTrue(all(sim.retired))
+                    self.assertTrue(all(sim.speed == 0))
+                    self.assertIsNone(state["leader_id"])
+                    sim.step(round(1.2 / DT))
+                    np.testing.assert_allclose(np.abs(sim.x), 1.95)
+                    self.assertTrue(all(sim.speed == 0))
+
+    def test_suspension_incident_checks_trailing_car_within_25m(self):
+        sim = Simulation(3, 0, crashes_enabled=True)
+        sim.progress[:] = [600, 606, 576]
+        sim.x[:] = 0
+        sim.speed[:] = [85, 60, 92]
+        next_speed = sim.speed.copy()
+        sim.impact_rng = self.FixedRandom(0.55)
+        sim._impact(0, 1, 40, next_speed)
+        self.assertTrue(all(sim.repair))
+        self.assertEqual(sim.fcy_until, 25)
+
 
 
 if __name__ == "__main__":

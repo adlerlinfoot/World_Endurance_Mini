@@ -47,15 +47,21 @@ Each car has a 3.6 × 1.5 m footprint. Cars whose centers are less than 0.72 lat
 
 Run the headless regression suite with `python -m unittest -v`.
 
+## Manufacturer pace and race incidents
+
+Manufacturer archetypes vary top speed, grip, exit response, wear and mechanical hazard. Porsche 963 and the LMGT3 models without a listed archetype keep the class baseline with seeded driver variation. A car can lift to leave 16 m before a blocked corner approach. Corners that feed a long straight use an earlier brake marker and a slightly lower entry target. PUSH uses more fuel and tires to attack or cover pit laps. SAVE stretches a stint or manages time behind an LMGT3 train.
+
+The dashboard starts with **Crashes** and **Mechanical Problems** off. Enable either independently in Race controls. Switching a feature off prevents new events of that type while current damage, service and flag periods continue. The default mechanical rate is 0.15 per car per simulated hour before manufacturer scaling. The incident feed records race-control and team radio messages, while the leaderboard shows pace modes and retirements. Full Course Yellow limits the field to 80 km/h.
+
 ## Pace calibration
 
 The AI targets 83.3% of the reference grip-limited corner speed for Hypercar and 93.3% for LMGT3. In the Porsche Curves those targets are 95.8% and 93.7%, yielding about 265 km/h and 215 km/h. Temperature and wear affect the actual traction and braking available on each lap. Seeded drivers vary in their following distance, passing threshold, preferred side and pace. Seed 42 at 1× stint speed gives the following start/finish times.
 
 | Headless grid | First lap | Second lap | Traction overshoots |
 | --- | ---: | ---: | ---: |
-| `Simulation(1, 0, seed=42)` | 3:27.343 | 3:26.292 | 0 |
-| `Simulation(0, 1, seed=42)` | 3:57.649 | 3:56.660 | 0 |
-| `Simulation(12, 0, seed=42)` | 3:27.343–3:33.542 | 3:26.292–3:28.871 | 0 |
+| `Simulation(1, 0, seed=42)` | 3:28.017 | 3:27.028 | 0 |
+| `Simulation(0, 1, seed=42)` | 3:57.613 | 3:56.640 | 0 |
+| `Simulation(12, 0, seed=42)` | 3:27.223–3:35.038 | 3:26.021–3:28.552 | 0 |
 
 The solo runs isolate clean air. In a full Hypercar grid, launch traffic spreads out the first laps. [FIA WEC 2025 Le Mans race classification](https://www.fiawec.com/en/race/summary/4933)
 

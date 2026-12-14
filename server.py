@@ -13,7 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sim_core import (
     AMBIENT_TEMP, CAR_LENGTH, CAR_SCALE, CAR_WIDTH, DT, LANE_LIMIT, LANE_WIDTH, MIN_HEADWAY,
     ON_TRACK_LIMIT, PIT_BOX_X, PIT_ENTRY, PIT_EXIT, PIT_LIMIT, PIT_MERGE_X, PIT_SPEED_LINE, PIT_X,
-    SEGMENTS, TIRE_SERVICE_SECONDS, TRACK_LENGTH, WAKE_LATERAL_RANGE, WAKE_LENGTH, Simulation,
+    REPAIR_SECONDS, SEGMENTS, SPIN_SECONDS, TIRE_SERVICE_SECONDS, TRACK_LENGTH, WAKE_LATERAL_RANGE,
+    WAKE_LENGTH, Simulation,
 )
 
 FRAME_INTERVAL = 1 / 30
@@ -30,6 +31,8 @@ class Configure(Command):
     gt3: Annotated[int, Field(ge=0, le=30)] | None = None
     speed: Literal[1, 2, 5, 10] | None = None
     stint_speed: Literal[1, 4] | None = None
+    crashes_enabled: bool | None = None
+    problems_enabled: bool | None = None
 
 
 class Pause(Command):
@@ -56,10 +59,11 @@ TRACK = {
     "wake": WAKE_LENGTH,
     "wake_lateral_range": WAKE_LATERAL_RANGE,
     "ambient_temp": AMBIENT_TEMP,
+    "spin_seconds": SPIN_SECONDS,
     "pit": {
         "entry": PIT_ENTRY, "speed_line": PIT_SPEED_LINE, "exit": PIT_EXIT,
         "x": PIT_X, "box_x": PIT_BOX_X, "merge_x": PIT_MERGE_X,
-        "limit": PIT_LIMIT, "tire_service": TIRE_SERVICE_SECONDS,
+        "limit": PIT_LIMIT, "tire_service": TIRE_SERVICE_SECONDS, "repair_service": REPAIR_SECONDS,
     },
     "segments": [
         {"name": s.name, "start": s.start, "end": s.end, "kind": s.kind,
@@ -97,6 +101,10 @@ class Race:
                 self.speed = message.speed
             if message.stint_speed is not None:
                 self.sim.set_stint_speed(message.stint_speed)
+            if message.crashes_enabled is not None:
+                self.sim.crashes_enabled = message.crashes_enabled
+            if message.problems_enabled is not None:
+                self.sim.problems_enabled = message.problems_enabled
         elif isinstance(message, Pause):
             self.paused = message.paused
         else:

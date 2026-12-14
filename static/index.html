@@ -95,7 +95,17 @@
   .buttons { display: flex; gap: 6px; }
   .buttons button { flex: 1; padding: 7px 5px; font-size: .75rem; }
   button[aria-pressed=true] { color: var(--lime); border-color: #688741; background: #222e20; }
-  .actions { margin-top: 11px; }
+  .actions, .incident-toggles { margin-top: 11px; }
+  .incident-feed { padding: 7px 15px 10px; font-size: .75rem; color: var(--muted); }
+  .incident-feed p { padding: 4px 0; }
+  .incident-feed time { display: inline-block; min-width: 65px; color: var(--dim); }
+  .race-flag { font-size: .72rem; letter-spacing: .04em; color: var(--lime); }
+  .race-flag[data-yellow=true], .incident-feed [data-yellow=true] { color: #f7ce66; }
+  .pace { display: block; width: fit-content; padding: 1px 4px; margin-top: 3px; border-radius: 3px;
+    font-size: .59rem; letter-spacing: .02em; background: #26303e; color: #c0ccdb; }
+  .pace[data-mode=PUSH] { color: var(--lime); background: #293823; }
+  .pace[data-mode=SAVE] { color: var(--blue); background: #203543; }
+  .pace[data-mode=DNF] { color: #ff9c9c; background: #462830; }
   .actions button:first-child { background: var(--lime); border-color: var(--lime); color: #18200c; font-weight: 750; }
   .metrics { padding: 3px 15px; }
   .metric { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 10px 0; }
@@ -157,6 +167,15 @@
   </div>
   <main class="layout">
     <div class="column">
+      <section class="panel" aria-labelledby="incidents-heading">
+        <div class="panel-head">
+          <h2 id="incidents-heading">Incidents &amp; telemetry</h2>
+          <strong class="race-flag mono" id="race-flag">GREEN</strong>
+        </div>
+        <div class="incident-feed" id="incident-feed" role="log" aria-label="Race control and team radio">
+          <p>No incidents reported</p>
+        </div>
+      </section>
       <section class="panel" aria-labelledby="map-heading">
         <div class="panel-head">
           <h2 id="map-heading">Circuit map</h2>
@@ -246,6 +265,10 @@
             <button data-stint="1" aria-pressed="true" disabled>1× Real time</button>
             <button data-stint="4" aria-pressed="false" disabled>4× Accelerated</button>
           </div>
+          <div class="buttons incident-toggles" role="group" aria-label="Race incidents">
+            <button data-incident="crashes_enabled" aria-pressed="false" disabled>Crashes: OFF</button>
+            <button data-incident="problems_enabled" aria-pressed="false" disabled>Mechanical Problems: OFF</button>
+          </div>
           <div class="buttons actions"><button id="pause" disabled>Start</button><button id="reset" disabled>Reset</button></div>
         </div>
       </section>
@@ -305,8 +328,13 @@ const frames = [];
 const RENDER_DELAY = 110;
 const history = [];
 const pending = new Map();
+const incidentButtons = document.querySelectorAll("[data-incident]");
+const effects = [];
+const effectDuration = { rub: 950, spin: 2100, gravel: 1400, pileup: 1600, fireball: 2300 };
+let lastIncident = -2;
+let effectTime = 0;
 const controls = [
-  $("hypercars"), $("gt3"), $("pause"), $("reset"), ...document.querySelectorAll("[data-speed], [data-stint]"),
+  $("hypercars"), $("gt3"), $("pause"), $("reset"), ...document.querySelectorAll("[data-speed], [data-stint]"), ...incidentButtons,
 ];
 const mapHits = [], stripHits = [];
 let stripGeometry = null;
@@ -334,6 +362,8 @@ function connect() {
     if (newRun) {
       frames.length = 0;
       history.length = 0;
+      effects.length = 0;
+      lastIncident = -2;
       lastTableAt = -Infinity;
     }
     if (state && (data.speed !== state.speed || data.paused !== state.paused)) frames.length = 0;
@@ -378,6 +408,42 @@ function bufferFrame(data, received) {
   if (frames.length > 12) frames.shift();
 }
 
+function updateIncidents() {
+  const flag = $("race-flag");
+  const fcy = state.fcy_remaining || 0;
+  const local = state.local_yellows?.length || 0;
+  const text = fcy ? `FCY · ${Math.ceil(fcy)} s · 80 km/h` : local ? "LOCAL YELLOW" : "GREEN";
+  if (flag.textContent !== text) {
+    flag.textContent = text;
+    flag.dataset.yellow = String(Boolean(fcy || local));
+  }
+  const events = state.incidents || [];
+  const newest = events.at(-1)?.id ?? -1;
+  if (newest === lastIncident) return;
+  for (const event of events) {
+    if (event.id > lastIncident && effectDuration[event.kind] && state.time - event.time <= 5) {
+      effects.push({ ...event, start: receivedAt, duration: effectDuration[event.kind] });
+    }
+  }
+  lastIncident = newest;
+  const feed = $("incident-feed");
+  const rows = events.slice(-4).reverse().map(event => {
+    const row = document.createElement("p");
+    const time = document.createElement("time");
+    time.className = "mono";
+    time.textContent = timeLabel(event.time);
+    row.dataset.yellow = String(["fcy", "terminal_dnf", "fireball"].includes(event.kind));
+    row.append(time, event.message);
+    return row;
+  });
+  if (!rows.length) {
+    const row = document.createElement("p");
+    row.textContent = "No incidents reported";
+    rows.push(row);
+  }
+  feed.replaceChildren(...rows);
+}
+
 function updateTelemetry() {
   const onGrid = state.paused && state.time === 0;
   status(onGrid ? "On grid" : state.paused ? "Paused" : "Live", !state.paused);
@@ -398,6 +464,13 @@ function updateTelemetry() {
   for (const button of document.querySelectorAll("[data-stint]")) {
     button.setAttribute("aria-pressed", Number(button.dataset.stint) === state.stint_speed);
   }
+  for (const button of incidentButtons) {
+    const key = button.dataset.incident;
+    const enabled = Boolean(state[key]);
+    button.setAttribute("aria-pressed", enabled);
+    button.textContent = `${key === "crashes_enabled" ? "Crashes" : "Mechanical Problems"}: ${enabled ? "ON" : "OFF"}`;
+  }
+  updateIncidents();
   $("gap-std").textContent = state.gap_std.toFixed(1);
   $("p1-gap").textContent = state.p1_p2_gap.toFixed(1);
   $("avg-lap").textContent = state.avg_hy_lap === null ? "—" : timeLabel(state.avg_hy_lap);
@@ -424,17 +497,21 @@ function renderTable() {
     row.classList.toggle("in-pit", car.pit_phase !== "race");
     const rank = row.insertCell();
     rank.className = "rank";
-    rank.textContent = String(car.rank).padStart(2, "0");
+    rank.textContent = car.dnf ? "—" : String(car.rank).padStart(2, "0");
     const name = row.insertCell();
     name.className = "car";
     name.title = car.model + (pitStatus(car) ? ` · ${pitStatus(car)}` : "");
     const number = document.createElement("b");
     number.style.setProperty("--car-accent", car.accent);
     number.textContent = car.number;
-    name.append(number, car.model);
+    const badge = document.createElement("span");
+    badge.className = "pace";
+    badge.dataset.mode = car.dnf ? "DNF" : (car.pace_mode || "STANDARD");
+    badge.textContent = badge.dataset.mode;
+    name.append(number, car.model, badge);
     row.insertCell().textContent = car.laps;
     const gap = row.insertCell();
-    gap.textContent = car.rank === 1 ? "—" : car.gap >= 1000 ? `+${(car.gap / 1000).toFixed(1)}k` : `+${car.gap.toFixed(1)}`;
+    gap.textContent = car.dnf ? "DNF" : car.rank === 1 ? "—" : car.gap >= 1000 ? `+${(car.gap / 1000).toFixed(1)}k` : `+${car.gap.toFixed(1)}`;
     gap.title = `${car.gap.toFixed(1)} m`;
     row.insertCell().textContent = car.tire_temp.toFixed(0);
     row.insertCell().textContent = percent(car.tire_grip, 1);
@@ -473,6 +550,9 @@ $("stint-buttons").onclick = event => {
   const speed = Number(event.target.dataset.stint);
   if (speed) send({ type: "configure", stint_speed: speed });
 };
+for (const button of incidentButtons) {
+  button.onclick = () => send({ type: "configure", [button.dataset.incident]: !state[button.dataset.incident] });
+}
 $("pause").onclick = () => send({ type: "pause", paused: !state.paused });
 $("reset").onclick = () => {
   flushSliders();
@@ -743,6 +823,7 @@ function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(angle);
+  if (car.dnf) ctx.globalAlpha *= 0.55;
   ctx.scale(0.5 * lengthScale, widthScale);
   ctx.fillStyle = "#090c10";
   ctx.fillRect(-5.4, -3.7, 10.4, 7.4);
@@ -930,7 +1011,8 @@ function mapCarPosition(car, view, distance = car.visualY, lateral = car.x) {
 }
 
 function carHeading(car, tangent) {
-  return tangent + Math.atan2(car.vx * track.lane_width, Math.max(car.v, 12));
+  const spin = car.spin_remaining > 0 ? 2 * Math.PI * (1 - car.spin_remaining / track.spin_seconds) : 0;
+  return tangent + spin + Math.atan2(car.vx * track.lane_width, Math.max(car.v, 12));
 }
 
 function courseView(previous, scale, minLaneWidth, maxLaneWidth) {
@@ -1021,13 +1103,17 @@ function drawSlipstream(ctx, cars, view) {
 }
 
 function pitStatus(car) {
+  if (car.dnf) return "DNF";
   if (car.pit_phase === "service") {
-    const tires = car.pit_fresh_tires && car.pit_remaining <= track.pit.tire_service;
-    return `${tires ? "Changing Softs" : "Refueling"} · ${car.pit_remaining.toFixed(1)} s`;
+    const repair = car.repair_pending ? track.pit.repair_service : 0;
+    const tires = car.pit_fresh_tires && car.pit_remaining <= repair + track.pit.tire_service;
+    const task = car.pit_remaining <= repair ? "Repairing suspension" : tires ? "Changing Softs" : "Refueling";
+    return `${task} · ${car.pit_remaining.toFixed(1)} s`;
   }
   if (car.pit_phase === "wait") return "Pit release";
   if (car.pit_phase !== "race") return "Pit lane";
-  return car.pit_armed ? "Pit armed" : "";
+  const problem = { PUNCTURE: "Slow puncture", HYBRID_RESET: "Hybrid reset", BRAKE_FADE: "Brake fade" }[car.problem];
+  return [problem, car.repair_pending ? "Suspension damage" : "", car.pit_armed ? "Pit armed" : ""].filter(Boolean).join(" · ");
 }
 
 const serviceFraction = car => car.pit_phase === "service" && car.pit_total > 0
@@ -1053,6 +1139,74 @@ function leaderRing(ctx, x, y, scale, radius) {
   ctx.strokeStyle = colors.lime;
   ctx.lineWidth = 1.25 / scale;
   ctx.stroke();
+}
+
+function drawSpinSmoke(ctx, car, x, y, tangent, scale) {
+  if (!(car.spin_remaining > 0)) return;
+  const fraction = car.spin_remaining / track.spin_seconds;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(tangent);
+  ctx.scale(1 / scale, 1 / scale);
+  for (let i = 1; i <= 4; i++) {
+    ctx.globalAlpha = (0.23 - 0.04 * i) * Math.min(1, 2 * fraction);
+    ctx.fillStyle = "#c1c6cc";
+    ctx.beginPath();
+    ctx.arc(-2 - 3 * i, Math.sin(3 * i + 12 * fraction) * i, 1.0 + i, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawIncidentEffects(ctx, view) {
+  for (const event of effects) {
+    const age = clamp((effectTime - event.start) / event.duration, 0, 1);
+    const [x, y, heading] = mapPosition(event.y, event.x, view);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1 / view.scale, 1 / view.scale);
+    ctx.globalAlpha *= 1 - age;
+    if (event.kind === "fireball") {
+      const radius = 3 + 22 * Math.sqrt(age);
+      const fire = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+      fire.addColorStop(0, "#fff2bc");
+      fire.addColorStop(0.35, "#ffac43");
+      fire.addColorStop(0.72, "#da4e20bc");
+      fire.addColorStop(1, "#b32b1200");
+      ctx.fillStyle = fire;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, 2 * Math.PI);
+      ctx.fill();
+      for (let i = 0; i < 18; i++) {
+        const angle = i * 2.39996 + event.id;
+        const distance = (7 + (i * 13) % 26) * Math.sqrt(age);
+        ctx.fillStyle = i % 3 ? "#f8a451" : "#f6e1c6";
+        ctx.fillRect(Math.cos(angle) * distance, Math.sin(angle) * distance, 1.7, 1.7);
+      }
+    } else if (event.kind === "rub" || event.kind === "pileup") {
+      ctx.rotate(heading);
+      ctx.strokeStyle = "#ffe07a";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 0; i < 7; i++) {
+        const angle = 1.8 + 0.45 * i;
+        const distance = (4 + i % 3) * (1 + 2.5 * age);
+        const dx = Math.cos(angle), dy = Math.sin(angle);
+        ctx.moveTo(dx * distance, dy * distance);
+        ctx.lineTo(dx * (distance + 3), dy * (distance + 3));
+      }
+      ctx.stroke();
+    } else {
+      ctx.rotate(heading);
+      ctx.fillStyle = "#b8bac47a";
+      for (let i = 0; i < 5; i++) {
+        ctx.beginPath();
+        ctx.arc(-2.5 * i - 6 * age, Math.sin(i * 3) * 4 * age, 2 + 5 * age, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
 }
 
 function drawMap(cars, leader) {
@@ -1082,6 +1236,7 @@ function drawMap(cars, leader) {
   ctx.scale(mapScale, mapScale);
   drawCircuit(ctx, view);
   drawSlipstream(ctx, cars, view);
+  drawIncidentEffects(ctx, view);
   ctx.font = mono(Math.max(11, 8 / mapScale));
   ctx.textBaseline = "middle";
   for (const [nx, ny, text, alignment = "left"] of labelAnchors) {
@@ -1103,6 +1258,7 @@ function drawMap(cars, leader) {
   const spriteWidth = Math.min(spriteSize, view.laneWidth * track.car_width / (mapScale * track.lane_width * 7.4));
   for (const car of cars) {
     const [x, y, tangent] = mapCarPosition(car, view);
+    drawSpinSmoke(ctx, car, x, y, tangent, view.scale);
     sprite(ctx, car, x, y, carHeading(car, tangent), spriteSize, spriteWidth);
     drawServiceRing(ctx, car, x, y, mapScale, 5.5);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
@@ -1139,6 +1295,7 @@ function drawLeaderCamera(cars, leader) {
   ctx.translate(-leadX, -leadY);
   drawCircuit(ctx, view);
   drawSlipstream(ctx, cars, view);
+  drawIncidentEffects(ctx, view);
 
   const spriteSize = 0.13 * track.car_scale * view.referenceLaneWidth / zoom;
   const spriteWidth = 0.63 * spriteSize * view.laneWidth / view.referenceLaneWidth;
@@ -1146,6 +1303,7 @@ function drawLeaderCamera(cars, leader) {
     const [x, y, heading] = car.id === leader.id
       ? [leadX, leadY, tangent] : mapCarPosition(car, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
+    drawSpinSmoke(ctx, car, x, y, heading, view.scale);
     sprite(ctx, car, x, y, carHeading(car, heading), spriteSize, spriteWidth);
     drawServiceRing(ctx, car, x, y, zoom, 8);
   }
@@ -1383,12 +1541,17 @@ function interpolatedFrame(now) {
       x: mix(old.x, next.x, blend),
       v: mix(old.v, next.v, blend),
       vx: mix(old.vx, next.vx, blend),
+      spin_remaining: old.spin_remaining > 0 ? mix(old.spin_remaining, next.spin_remaining, blend) : car.spin_remaining,
     };
   });
   return { cars, leader: cars.find(car => car.id === sample.leader) };
 }
 
 function render(now) {
+  effectTime = now;
+  for (let i = effects.length - 1; i >= 0; i--) {
+    if (now - effects[i].start >= effects[i].duration) effects.splice(i, 1);
+  }
   const { cars, leader } = interpolatedFrame(now);
   drawMap(cars, leader);
   drawLeaderCamera(cars, leader);

@@ -4,6 +4,7 @@ Positions are car reference points in metres. Internally, distance is unwrapped
 for ordering and timing. All traffic rules use modular distance on the circuit.
 """
 
+from collections import deque
 from dataclasses import dataclass
 from enum import IntEnum
 from math import inf, sqrt
@@ -57,6 +58,21 @@ TIRE_HEAT = 2.8e-4
 TIRE_COOL = 5.5e-7
 TIRE_SCRUB = 0.004
 TRAFFIC_ALPHA = -np.expm1(-DT / 45.0)
+MECHANICAL_RATE = 0.15 / 3600  # per car per simulation second
+CRASH_LENGTH = 5.2
+CRASH_WIDTH = 0.68
+IMPACT_COOLDOWN = 1.5
+REACTION_ERROR_RATE = 0.12  # per second in a close, closing approach
+FCY_SPEED = 80 / 3.6
+SPIN_SECONDS = 3.5
+REPAIR_SECONDS = 22.0
+PUNCTURE_SPEED = 44.4
+INCIDENT_FIELDS = {
+    "pace_mode": 0, "stretch_until": -inf, "problem": 0, "problem_until": -inf,
+    "fade_at": inf, "runoff_until": -inf, "runoff_x": 0.0, "spin_until": -inf,
+    "impact_until": -inf, "reaction_until": -inf, "aero": 1.0, "damage_grip": 1.0, "repair": False,
+    "retired": False, "is_gt3": False,
+}
 
 
 class PitPhase(IntEnum):
@@ -67,6 +83,25 @@ class PitPhase(IntEnum):
     WAIT = 4
     EXIT = 5
     MERGE = 6
+
+
+class PaceMode(IntEnum):
+    STANDARD = 0
+    PUSH = 1
+    SAVE = 2
+
+
+class Problem(IntEnum):
+    NONE = 0
+    PUNCTURE = 1
+    HYBRID_RESET = 2
+    BRAKE_FADE = 3
+    TERMINAL_DNF = 4
+
+
+PACE_POWER = np.array([1.0, 1.015, 0.988])
+PACE_GRIP = np.array([1.0, 1.015, 1.0])
+PACE_CONSUMPTION = np.array([1.0, 1.22, 0.82])
 
 
 def lateral_overlap(x, next_x=None):
@@ -139,6 +174,18 @@ CORNER_RADII = RADII[IS_CORNER]
 PORSCHE_START = next(s.start for s in SEGMENTS if s.name == "Porsche Curves")
 
 
+# Ford's run continues towards the first Dunlop apex, past the start of the
+# braking zone in the sector table.
+EXIT_STRAIGHT_LENGTH = np.array([
+    850 if segment.end == TRACK_LENGTH else following.end - following.start
+    if following.kind == "STRAIGHT" else 0
+    for segment, following in zip(SEGMENTS, (*SEGMENTS[1:], SEGMENTS[0]))
+])
+EXIT_PRIORITY = IS_CORNER & (EXIT_STRAIGHT_LENGTH > 800)
+EXIT_BRAKE_MARGIN = np.where(EXIT_PRIORITY[IS_CORNER], 7.0, 0.0)
+ENTRY_PACE = np.where(EXIT_PRIORITY, 0.975, 1.0)
+
+
 def _line_profiles():
     # Ease onto and off each straight so consecutive line profiles meet.
     corners = [
@@ -181,6 +228,33 @@ CLASSES = {
     "GT3": CarClass(80.5, 7.2, 19.5, 19.0, 0.933, 0.937, 15.5),
 }
 
+@dataclass(frozen=True, slots=True)
+class Archetype:
+    top_speed: float = 1.0
+    grip: float = 1.0
+    launch: float = 1.0
+    wear: float = 1.0
+    hazard: float = 1.0
+
+
+ARCHETYPES = {
+    "Toyota GR010": Archetype(1.000, 1.012, 1.010, 0.94, 0.45),
+    "BMW M Hybrid V8": Archetype(1.008, 1.004, 1.008, 0.98, 1.00),
+    "Ferrari 499P": Archetype(1.005, 1.002, 1.006, 1.01, 1.05),
+    "Cadillac V-Series.R": Archetype(1.011, 0.998, 1.009, 1.02, 1.15),
+    "Alpine A424": Archetype(1.012, 0.994, 0.998, 1.03, 0.85),
+    "Aston Martin Valkyrie": Archetype(1.013, 0.986, 0.974, 1.08, 1.10),
+    "Peugeot 9X8": Archetype(0.994, 0.985, 0.992, 1.04, 0.80),
+    "Genesis GMR-001": Archetype(0.998, 0.984, 0.990, 1.09, 1.55),
+    "Porsche 911 GT3 R": Archetype(1.000, 1.010, 1.006, 0.95, 0.82),
+    "Ferrari 296 GT3": Archetype(1.005, 1.004, 1.011, 0.98, 1.04),
+    "Corvette Z06 GT3.R": Archetype(1.011, 0.993, 1.010, 1.04, 1.12),
+    "BMW M4 GT3": Archetype(1.007, 0.999, 1.002, 1.01, 0.94),
+    "Aston Martin Vantage GT3": Archetype(0.998, 1.008, 1.004, 0.99, 0.97),
+}
+DEFAULT_ARCHETYPE = Archetype()
+
+
 # Model, number and two main livery colours. The roster spans multiple seasons.
 LIVERIES = {
     "HY": (
@@ -193,6 +267,16 @@ LIVERIES = {
         ("Peugeot 9X8", "93", "#c7ccd0", "#e92943"),
         ("Aston Martin Valkyrie", "007", "#147c69", "#bbf767"),
         ("Genesis GMR-001", "17", "#303943", "#ff682e"),
+        ("Toyota GR010", "7", "#cbd3dc", "#f93e50"),
+        ("Ferrari 499P", "51", "#ec2832", "#ffd14a"),
+        ("BMW M Hybrid V8", "20", "#3b8eff", "#ff4560"),
+        ("Cadillac V-Series.R", "38", "#2946a3", "#f1f3f7"),
+        ("Alpine A424", "36", "#277bff", "#a4c8ff"),
+        ("Aston Martin Valkyrie", "009", "#147c69", "#bbf767"),
+        ("Peugeot 9X8", "94", "#c7ccd0", "#e92943"),
+        ("Genesis GMR-001", "19", "#303943", "#ff682e"),
+        ("Ferrari 499P", "83", "#efc126", "#c42b35"),
+        ("Cadillac V-Series.R", "101", "#1b2832", "#e9b65a"),
     ),
     "GT3": (
         ("Porsche 911 GT3 R", "85", "#ef66a8", "#f8bae0"),
@@ -257,7 +341,7 @@ def air_scalars(gap, in_line):
     )
 
 
-def braking_target(y, speed, grip, braking, pace=1.0):
+def braking_target(y, speed, grip, braking, pace=1.0, margin=0.0):
     """Kinematic speed envelope using the distance needed for each corner."""
     distance = (CORNER_STARTS - y[:, None]) % TRACK_LENGTH
     corner_speed_sq = grip[:, None] * CORNER_RADII * np.square(pace)
@@ -267,7 +351,7 @@ def braking_target(y, speed, grip, braking, pace=1.0):
         out=np.zeros_like(distance), where=twice_decel > 0,
     )
     # Account for motion during the current tick when testing the entry.
-    remaining = np.maximum(0.0, distance - speed[:, None] * DT)
+    remaining = np.maximum(0.0, distance - speed[:, None] * DT - margin)
     limit = np.sqrt(corner_speed_sq + twice_decel * remaining)
     return np.min(np.where(remaining <= np.maximum(LOOKAHEAD, brake_distance), limit, inf), axis=1)
 
@@ -285,8 +369,11 @@ class Entry:
 class Simulation:
     """Own the fleet, update it in fixed 50 ms steps, and expose JSON-ready state."""
 
-    def __init__(self, hypercars: int = 12, gt3: int = 16, seed: int = 42, stint_speed: int = 1):
+    def __init__(self, hypercars: int = 12, gt3: int = 16, seed: int = 42, stint_speed: int = 1,
+                 *, problems_enabled: bool = False, crashes_enabled: bool = False):
         self.seed = seed
+        self.problems_enabled = problems_enabled
+        self.crashes_enabled = crashes_enabled
         self.set_stint_speed(stint_speed)
         self.reset(hypercars, gt3)
 
@@ -342,6 +429,16 @@ class Simulation:
         self.pit_fresh_tires = np.empty(0, dtype=bool)
         self.pit_stops = np.empty(0, dtype=int)
         self.pit_rng = np.random.default_rng([self.seed, 24])
+        self.problem_rng = np.random.default_rng([self.seed, 31])
+        self.impact_rng = np.random.default_rng([self.seed, 32])
+        self.reaction_rng = np.random.default_rng([self.seed, 33])
+        self.archetype_factors = np.empty((0, 3))
+        for field, default in INCIDENT_FIELDS.items():
+            setattr(self, field, np.empty(0, dtype=type(default)))
+        self.incidents = deque(maxlen=16)
+        self.incident_id = 0
+        self.fcy_until = -inf
+        self.local_yellows = []
         for slot in range(hypercars):
             self._add_grid_car("HY", slot, first_row=0)
         self.set_gt3_count(gt3)
@@ -364,13 +461,19 @@ class Simulation:
         roster = LIVERIES[category]
         model, number, color, accent = roster[slot % len(roster)]
         if slot >= len(roster):
-            number = str((100 if category == "HY" else 200) + slot)
+            number = str((900 if category == "HY" else 200) + slot)
         self.entries.append(Entry(f"{category}-{slot + 1}", category, model, number, color, accent))
         spec = CLASSES[category]
+        archetype = ARCHETYPES.get(model, DEFAULT_ARCHETYPE)
+        self.archetype_factors = np.vstack((self.archetype_factors, [archetype.launch, archetype.wear, archetype.hazard]))
+        for field, default in INCIDENT_FIELDS.items():
+            value = category == "GT3" if field == "is_gt3" else default
+            setattr(self, field, np.append(getattr(self, field), value))
         # Each grid slot gets its own seeded micro-variation. Injecting traffic
         # cannot perturb the Hypercar parameters or reroll existing cars.
         rng = np.random.default_rng([self.seed, category == "GT3", slot])
-        params = np.array([spec.top_speed, spec.acceleration, spec.braking, spec.lateral_grip])
+        params = np.array([spec.top_speed * archetype.top_speed, spec.acceleration,
+                           spec.braking, spec.lateral_grip * archetype.grip])
         params *= rng.uniform(0.997, 1.003, len(params))
         self.parameters = np.vstack((self.parameters, params))
         # Passing threshold, side preference, following time and pace phase.
@@ -433,7 +536,7 @@ class Simulation:
                           "lap_times", "last_lap", "parameters", "pace", "driver_style", "fuel_frac",
                           "fuel_per_m", "tire_wear", "tire_temp", "traffic_mem", "pit_armed",
                           "pit_phase", "pit_origin", "pit_box", "pit_remaining", "pit_total",
-                          "pit_fresh_tires", "pit_stops"):
+                          "pit_fresh_tires", "pit_stops", "archetype_factors", *INCIDENT_FIELDS):
                 setattr(self, field, getattr(self, field)[:end])
             self.pass_leader[self.pass_leader >= end] = -1
         elif not self.steps:
@@ -463,6 +566,208 @@ class Simulation:
             progress = anchor - (anchor - progress) % TRACK_LENGTH
             self._add_car("GT3", slot, progress)
 
+    def _radio(self, kind, message, car=None, *, location=None):
+        if car is not None:
+            entry = self.entries[car]
+            message = f"#{entry.number} {entry.model} — {message}"
+            location = (self.progress[car] % TRACK_LENGTH, self.x[car])
+        event = {"id": self.incident_id, "time": self.time, "kind": kind, "message": message}
+        if location is not None:
+            event["y"], event["x"] = map(float, location)
+        self.incident_id += 1
+        self.incidents.append(event)
+
+    def _deploy_fcy(self, seconds, car, reason):
+        deadline = self.time + seconds
+        if deadline <= self.fcy_until:
+            return
+        self.fcy_until = deadline
+        y = self.progress[car] % TRACK_LENGTH
+        segment = SEGMENTS[int(np.searchsorted(ENDS, y, side="right"))]
+        self._radio("fcy", f"FCY DEPLOYED — {reason} at {segment.name}")
+
+    def _runoff(self, car, side, seconds):
+        self.runoff_x[car] = side * 1.85
+        self.runoff_until[car] = self.time + seconds
+        self.pushing[car] = False
+        self.pass_leader[car] = -1
+
+    def _retire(self, car, side):
+        self.retired[car] = True
+        self.pit_armed[car] = False
+        self.pit_phase[car] = PitPhase.RACE
+        self._runoff(car, side, inf)
+        self.runoff_x[car] = side * 1.95
+
+    def _mechanical_event(self, car, problem):
+        self.problem[car] = problem
+        if problem == Problem.PUNCTURE:
+            self.pit_armed[car] = True
+            self._radio("puncture", "Slow Puncture, Boxing", car)
+        elif problem == Problem.HYBRID_RESET:
+            self.problem_until[car] = self.time + 18
+            self._radio("hybrid_reset", "Hybrid/Sensor Reset (18 s)", car)
+        elif problem == Problem.BRAKE_FADE:
+            y = self.progress[car] % TRACK_LENGTH
+            self.fade_at[car] = self.progress[car] + np.min((CORNER_STARTS - y) % TRACK_LENGTH)
+            self.problem_until[car] = inf
+            self._radio("brake_fade", "Brake Fade, Approaching Next Corner", car)
+        elif problem == Problem.TERMINAL_DNF:
+            self._retire(car, 1 if self.x[car] >= 0 else -1)
+            self.local_yellows.append((self.progress[car] % TRACK_LENGTH, self.time + 12))
+            self._radio("terminal_dnf", "Stopped With Mechanical Failure — DNF / Local Yellow", car)
+
+    def _update_incidents(self):
+        if self.fcy_until != -inf and self.time >= self.fcy_until:
+            self.fcy_until = -inf
+            self._radio("green", "GREEN FLAG — Full Course Yellow Ended")
+        self.local_yellows = [(y, until) for y, until in self.local_yellows if until > self.time]
+        recovering = ((self.problem == Problem.HYBRID_RESET) | (self.problem == Problem.BRAKE_FADE))
+        recovering &= self.time >= self.problem_until
+        for car in np.flatnonzero(recovering):
+            self._radio("green", "Systems Recovered", car)
+        self.problem[recovering] = Problem.NONE
+        if self.problems_enabled:
+            eligible = ((self.problem == Problem.NONE) & ~self.retired & (self.pit_phase == PitPhase.RACE)
+                        & (self.progress >= GRID_LANE_HOLD) & (self.runoff_until <= self.time))
+            cars = np.flatnonzero(eligible)
+            probability = -np.expm1(-MECHANICAL_RATE * DT * self.archetype_factors[cars, 2])
+            for car in cars[self.problem_rng.random(cars.size) < probability]:
+                outcome = np.searchsorted([0.35, 0.65, 0.85], self.problem_rng.random(), side="right") + 1
+                self._mechanical_event(car, Problem(outcome))
+        fading = ((self.problem == Problem.BRAKE_FADE) & (self.progress >= self.fade_at) &
+                  (self.pit_phase == PitPhase.RACE))
+        for car in np.flatnonzero(fading):
+            index = np.searchsorted(ENDS, self.progress[car] % TRACK_LENGTH, side="right")
+            if not IS_CORNER[index]:
+                continue
+            self._runoff(car, -DIRECTIONS[index], 2.5)
+            self.tire_temp[car] += 25
+            self.fade_at[car] = inf
+            self.problem_until[car] = self.time + 2.5
+            self._radio("gravel", "Brake Fade — Through the Gravel", car)
+
+    def _yellow_mask(self, y):
+        yellow = np.full(len(y), self.time < self.fcy_until)
+        for location, _ in self.local_yellows:
+            distance = (location - y + TRACK_LENGTH / 2) % TRACK_LENGTH - TRACK_LENGTH / 2
+            yellow |= (distance >= -75) & (distance <= 140)
+        return yellow
+
+    def _plan_fuel(self, y):
+        next_entry = (PIT_ENTRY - y) % TRACK_LENGTH
+        extra = next_entry + TRACK_LENGTH
+        remaining = self.fuel_frac / (self.fuel_per_m * self.stint_speed)
+        stretching = ((self.fuel_frac < 0.18) & (remaining < extra) &
+                      (remaining >= PACE_CONSUMPTION[PaceMode.SAVE] * extra + 150))
+        eligible = (self.pit_phase == PitPhase.RACE) & ~self.pit_armed & ~self.retired
+        start = eligible & stretching & (self.stretch_until == -inf)
+        self.stretch_until[start] = self.progress[start] + extra[start]
+        return self.stretch_until > self.progress
+
+    def _pace_modes(self, gaps, race, curve, dirty_air, yellow):
+        rows = np.arange(len(self.x))
+        rivals = (self.is_gt3[:, None] == self.is_gt3) & ~self.retired[None, :]
+        separation = np.abs(self.progress[:, None] - self.progress)
+        rivalry = np.any(rivals & (separation <= 85) & np.isfinite(gaps), axis=1)
+        in_lap = self.pit_armed | (self.pit_phase == PitPhase.ENTRY)
+        out_lap = (self.pit_stops > 0) & (self.progress < self.pit_origin + TRACK_LENGTH)
+        push = (in_lap | out_lap | (rivalry & (dirty_air == 1.0))) & ~yellow
+        push &= (self.progress >= GRID_LANE_HOLD) & (race | (self.pit_phase == PitPhase.ENTRY))
+        same_line = np.where(lateral_overlap(self.x), gaps, inf)
+        leader = np.argmin(same_line, axis=1)
+        train = curve & (same_line[rows, leader] <= 28) & self.is_gt3[leader]
+        save = race & (train | (self.stretch_until > self.progress))
+        self.pace_mode[:] = np.where(save, PaceMode.SAVE, np.where(push, PaceMode.PUSH, PaceMode.STANDARD))
+        self.pace_mode[self.retired] = PaceMode.STANDARD
+
+    @staticmethod
+    def _contact(dy, dx, relative_advance, relative_steer):
+        # Intersect the time intervals where the two swept bounding boxes
+        # overlap on each axis. A corner-to-corner touch has zero duration.
+        start, end = 0.0, 1.0
+        for delta, change, extent in ((dy, relative_advance, CRASH_LENGTH), (dx, relative_steer, CRASH_WIDTH)):
+            if abs(change) < 1e-12:
+                if abs(delta) >= extent:
+                    return False
+                continue
+            a, b = sorted(((-extent - delta) / change, (extent - delta) / change))
+            start, end = max(start, a), min(end, b)
+        return start < end
+
+    def _impact(self, first, second, closing, next_speed, *, chain=True):
+        cars = [first, second]
+        self.impact_until[cars] = self.time + IMPACT_COOLDOWN
+        self.reaction_until[cars] = -inf
+        sides = ([-1, 1] if self.x[first] <= self.x[second] else [1, -1])
+        energy = min(1.0, (closing / 32.0)**2)
+        severity = 0.55 * energy + 0.45 * self.impact_rng.random()
+        number = self.entries[second].number
+        if severity < 0.42:
+            next_speed[cars] *= 0.92
+            self.aero[cars] *= 0.96
+            self._radio("rub", f"Bumper Rub With #{number}", first)
+        elif severity < 0.72:
+            next_speed[cars] = 12.0
+            self.damage_grip[cars] *= 0.88
+            self.spin_until[cars] = self.time + SPIN_SECONDS
+            for car, side in zip(cars, sides):
+                self._runoff(car, side, SPIN_SECONDS)
+            self._radio("spin", f"Contact With #{number} — Spin and Gravel", first)
+        elif severity < 0.91:
+            self.repair[cars] = True
+            self.pit_armed[cars] = True
+            next_speed[cars] = np.minimum(next_speed[cars], 0.45 * self.parameters[cars, 0])
+            self._radio("pileup", f"Suspension Damage With #{number}, Boxing", first)
+            self._deploy_fcy(25, first, "Multi-car shunt")
+            if chain:
+                self._chain_contacts(cars, next_speed)
+        else:
+            for car, side in zip(cars, sides):
+                self._retire(car, side)
+            next_speed[cars] = 0.0
+            self._radio("fireball", f"Heavy Shunt With #{number} — Both Cars Retired", first)
+            self._deploy_fcy(35, first, "Heavy shunt")
+
+    def _chain_contacts(self, cars, next_speed):
+        for car in cars:
+            behind = (self.progress[car] - self.progress) % TRACK_LENGTH
+            closing = self.speed - next_speed[car]
+            stopping = closing**2 / (2 * np.maximum(self.parameters[:, 2], 1))
+            danger = ((behind > 0) & (behind <= 25) & (stopping + CRASH_LENGTH > behind) &
+                      (closing > 8) & (np.abs(self.x - self.x[car]) < CRASH_WIDTH) &
+                      (self.impact_until <= self.time) & ~self.retired & (self.pit_phase == PitPhase.RACE))
+            for follower in np.flatnonzero(danger):
+                self._impact(car, follower, closing[follower], next_speed, chain=False)
+
+    def _reaction_errors(self, eligible, headway, closing):
+        # An occasional late reaction lets a car actually run out of room.
+        # No impact is generated unless its swept body reaches another car.
+        closing_time = (headway - CRASH_LENGTH) / np.maximum(closing, 1.0)
+        eligible &= (headway <= 25) & (closing > 5) & (closing_time < 1.2)
+        eligible &= (self.reaction_until <= self.time) & (self.impact_until <= self.time)
+        cars = np.flatnonzero(eligible)
+        error = cars[self.reaction_rng.random(cars.size) < -np.expm1(-REACTION_ERROR_RATE * DT)]
+        self.reaction_until[error] = self.time + np.clip(closing_time[error] + 0.15, 0.35, 1.3)
+        return self.reaction_until > self.time
+
+    def _check_crashes(self, gaps, next_x, advance, next_speed, traffic_speed):
+        active = (~self.retired & (self.impact_until <= self.time) &
+                  (self.pit_phase == PitPhase.RACE))
+        steer = next_x - self.x
+        dy = np.where(gaps <= TRACK_LENGTH / 2, gaps, -gaps.T)
+        close = ((np.abs(dy) < CRASH_LENGTH + np.max(advance)) &
+                 (np.abs(self.x[:, None] - self.x) < CRASH_WIDTH + 2 * MAX_LAT_RATE * DT))
+        first, second = np.nonzero(np.triu(close & active[:, None] & active, k=1))
+        for a, b in zip(first, second):
+            if self.impact_until[a] > self.time or self.impact_until[b] > self.time:
+                continue
+            if self._contact(dy[a, b], self.x[b] - self.x[a],
+                             advance[b] - advance[a], steer[b] - steer[a]):
+                lateral_speed = (steer[b] - steer[a]) * LANE_WIDTH / DT
+                closing = np.hypot(traffic_speed[a] - traffic_speed[b], lateral_speed)
+                self._impact(a, b, closing, next_speed)
+
     def _wake(self, gaps):
         offsets = np.abs(self.x[None, :] - self.x[:, None])
         nearby = np.where((offsets <= WAKE_LATERAL_RANGE) & (gaps > 0), gaps, inf)
@@ -470,7 +775,7 @@ class Simulation:
         rows = np.arange(len(self.x))
         return air_scalars(nearby[rows, leader], offsets[rows, leader] < LATERAL_OVERLAP)
 
-    def _plan_steering(self, y, segment, gaps, preferred, released):
+    def _plan_steering(self, y, segment, gaps, preferred, released, yellow):
         rows = np.arange(len(self.x))
         next_segment = (segment + 1) % len(SEGMENTS)
         next_entry = LINE_ENTRY[next_segment]
@@ -480,7 +785,7 @@ class Simulation:
 
         _, racing_target = sector_at(y + self.speed * DT)
         self.pushing &= np.abs(self.target_x - self.x) > 1e-9
-        can_pass = released & ~IS_CORNER[segment] & ~lining_up & ~self.pushing
+        can_pass = released & ~IS_CORNER[segment] & ~lining_up & ~self.pushing & ~yellow
         can_pass &= np.abs(self.x) <= ON_TRACK_LIMIT
         pass_gap = gaps[rows, np.maximum(self.pass_leader, 0)]
         active_pass = (self.pass_leader >= 0) & (
@@ -532,7 +837,17 @@ class Simulation:
         # until all remaining moves are safe against their actual neighbors.
         while True:
             swept = lateral_overlap(self.x, next_x)
-            blocked = np.any(close & swept, axis=1) & (next_x != self.x)
+            conflicts = close & swept
+            if np.any(self.retired):
+                # Cars at a crash site may already overlap. Never veto a
+                # retirement move that increases separation without crossing.
+                now = self.x[:, None] - self.x
+                after = next_x[:, None] - next_x
+                separates = (np.abs(now) < LATERAL_OVERLAP) & (now * after >= 0) & (np.abs(after) > np.abs(now))
+                conflicts &= ~(separates & (self.retired[:, None] | self.retired))
+            blocked = np.any(conflicts, axis=1) & (next_x != self.x)
+            if self.crashes_enabled:
+                blocked &= (self.runoff_until <= self.time) | self.retired
             if not np.any(blocked):
                 return next_x, swept
             next_x[blocked] = self.x[blocked]
@@ -540,14 +855,18 @@ class Simulation:
     def _prepare_pits(self, y, gaps):
         phase = self.pit_phase
         phase[(phase == PitPhase.MERGE) & (self.x == PIT_MERGE_X)] = PitPhase.RACE
-        race = phase == PitPhase.RACE
+        race = (phase == PitPhase.RACE) & ~self.retired
+        stretching = self._plan_fuel(y)
         undercut = (self.traffic_mem > 0.50) & ((self.fuel_frac < 0.20) | (self.tire_wear > 0.74))
-        self.pit_armed |= race & (undercut | (self.fuel_frac < 0.06))
-        entering = race & self.pit_armed & (y >= PIT_ENTRY) & (y < PIT_SPEED_LINE)
+        planned = (self.stretch_until != -inf) & ~stretching
+        urgent = (self.problem == Problem.PUNCTURE) | self.repair
+        self.pit_armed |= race & (urgent | (~stretching & (undercut | planned | (self.fuel_frac < 0.06))))
+        entering = race & self.pit_armed & (self.runoff_until <= self.time) & (y >= PIT_ENTRY) & (y < PIT_SPEED_LINE)
         self.pit_origin[entering] = self.progress[entering] - y[entering] + TRACK_LENGTH
         phase[entering] = PitPhase.ENTRY
         self.pit_armed[entering] = False
         self.pushing[entering] = False
+        self.stretch_until[entering] = -inf
 
         servicing = phase == PitPhase.SERVICE
         self.pit_remaining[servicing] = np.maximum(0, self.pit_remaining[servicing] - DT)
@@ -557,6 +876,13 @@ class Simulation:
         fresh = finished & self.pit_fresh_tires
         self.tire_wear[fresh] = 0.0
         self.tire_temp[fresh] = FRESH_TIRE_TEMP
+        self.problem[fresh & (self.problem == Problem.PUNCTURE)] = Problem.NONE
+        repaired = finished & self.repair
+        self.aero[repaired] = 1.0
+        self.damage_grip[fresh | repaired] = 1.0
+        self.repair[repaired] = False
+        for car in np.flatnonzero(repaired):
+            self._radio("green", "Suspension Repair Complete", car)
         self.pit_stops[finished] += 1
         phase[finished] = PitPhase.WAIT
 
@@ -600,21 +926,25 @@ class Simulation:
         phase[exits] = PitPhase.MERGE
         phase[arrivals] = PitPhase.SERVICE
         self.speed[arrivals] = 0.0
-        self.pit_fresh_tires[arrivals] = self.tire_wear[arrivals] > 0.42
+        self.pit_fresh_tires[arrivals] = ((self.tire_wear[arrivals] > 0.42) |
+                                          (self.problem[arrivals] == Problem.PUNCTURE))
         crew = np.clip(self.pit_rng.normal(0.0, 0.5, size=np.count_nonzero(arrivals)), -0.8, 2.0)
         service = (FUEL_SERVICE_SECONDS * (1 - self.fuel_frac[arrivals])
-                   + TIRE_SERVICE_SECONDS * self.pit_fresh_tires[arrivals] + crew)
+                   + TIRE_SERVICE_SECONDS * self.pit_fresh_tires[arrivals]
+                   + REPAIR_SECONDS * self.repair[arrivals] + crew)
         self.pit_remaining[arrivals] = self.pit_total[arrivals] = np.maximum(0, service)
 
     def _update_stints(self, advance, corner, radius, grip):
-        distance = advance * self.stint_speed
+        usage = PACE_CONSUMPTION[self.pace_mode] * ~self.retired
+        distance = advance * self.stint_speed * usage
         self.fuel_frac = np.maximum(0, self.fuel_frac - distance * self.fuel_per_m)
         required = np.where(corner, self.speed**2 / radius, 0.0)
         heat = TIRE_HEAT * required * self.speed
         cool = np.where(corner, 0.0, TIRE_COOL * (self.tire_temp - AMBIENT_TEMP) * self.speed**2)
         self.tire_temp = np.maximum(AMBIENT_TEMP, self.tire_temp + (heat - cool) * DT)
         overload = np.maximum(0, required / np.maximum(grip, 1e-9) - 0.90)
-        self.tire_wear += WEAR_PER_LAP * distance / TRACK_LENGTH + TIRE_SCRUB * overload * DT * self.stint_speed
+        wear = WEAR_PER_LAP * distance / TRACK_LENGTH + TIRE_SCRUB * overload * DT * self.stint_speed * usage
+        self.tire_wear += wear * self.archetype_factors[:, 1]
 
     def step(self, count: int = 1):
         """Advance by count fixed physics ticks and return the simulation."""
@@ -626,7 +956,9 @@ class Simulation:
         if not self.entries:
             self.steps += 1
             return
+        self._update_incidents()
         y = self.progress % TRACK_LENGTH
+        yellow = self._yellow_mask(y)
         initial_speed = self.speed
         speed = initial_speed.copy()
         self.speed_override |= speed > self.integrated_speed + 1e-9
@@ -634,19 +966,21 @@ class Simulation:
         np.fill_diagonal(gaps, inf)
         self._prepare_pits(y, gaps)
         phase = self.pit_phase
-        race = phase == PitPhase.RACE
-        on_pit = ~race
+        road = phase == PitPhase.RACE
+        race = road & ~self.retired
+        on_pit = ~road
         pit_active = np.any(on_pit)
         if pit_active:
             parked = (phase == PitPhase.SERVICE) | (phase == PitPhase.WAIT)
-            on_road = race | (phase == PitPhase.ENTRY) | (phase == PitPhase.MERGE)
+            on_road = road | (phase == PitPhase.ENTRY) | (phase == PitPhase.MERGE)
             pit_flow = on_pit & ~parked
             road_gaps = np.where(on_road[:, None] & on_road[None, :], gaps, inf)
             traffic_gaps = np.where(race[:, None] & race[None, :], gaps, inf)
             gaps = np.where((on_road[:, None] & on_road[None, :]) |
                             (pit_flow[:, None] & pit_flow[None, :]), gaps, inf)
         else:
-            road_gaps = traffic_gaps = gaps
+            road_gaps = gaps
+            traffic_gaps = np.where(race[:, None] & race[None, :], gaps, inf)
         segment, ideal = sector_at(y)
         radius = RADII[segment]
         curve = IS_CORNER[segment] & race
@@ -654,26 +988,43 @@ class Simulation:
         released &= (self.pit_stops == 0) | (self.progress >= self.pit_origin + PIT_EXIT + PIT_EXIT_HOLD)
         top, acceleration, braking, lateral = self.parameters.T
         tire = tire_scalar(self.tire_temp, self.tire_wear)
+        puncture = self.problem == Problem.PUNCTURE
+        tire *= np.where(puncture, 0.82, 1.0)
         mass = mass_scalar(self.fuel_frac)
-        top = top * (0.97 + 0.03 * np.minimum(tire, 1.0))
-        braking = braking * tire * mass
+        top = top * self.aero * (0.97 + 0.03 * np.minimum(tire, 1.0))
+        braking = braking * tire * mass * np.where(self.problem == Problem.BRAKE_FADE, 0.80, 1.0)
         tow, dirty_air = self._wake(traffic_gaps)
-        self.sigma_air = np.where(race, np.where(curve, dirty_air, tow), 1.0)
-        grip = lateral * tire * dirty_air
+        self._pace_modes(traffic_gaps, race, curve, dirty_air, yellow)
+        self.sigma_air = np.where(race & ~yellow, np.where(curve, dirty_air, tow), 1.0)
+        grip = lateral * tire * dirty_air * self.damage_grip * PACE_GRIP[self.pace_mode]
         pace_wave = 1.0 + 0.003 * np.sin(self.progress * 2 * np.pi / (0.71 * TRACK_LENGTH) + self.driver_style[:, 3])
-        pace = self.pace[np.arange(len(y)), segment] * pace_wave
-        approach = braking_target(y, speed, grip, braking, self.pace[:, IS_CORNER] * pace_wave[:, None])
+        elapsed_in_sector = y - STARTS[segment]
+        entry_margin = np.maximum(0, 1 - elapsed_in_sector / 65)
+        pace = self.pace[np.arange(len(y)), segment] * pace_wave * (1 - (1 - ENTRY_PACE[segment]) * entry_margin)
+        approach = braking_target(y, speed, grip, braking,
+                                  self.pace[:, IS_CORNER] * ENTRY_PACE[IS_CORNER] * pace_wave[:, None],
+                                  EXIT_BRAKE_MARGIN)
         line = apex_scalar(self.x, ideal, curve)
         effective_radius = radius * line**2
         corner_cap = np.where(curve, np.sqrt(grip * np.where(curve, effective_radius, 0)), inf)
         free_speed = np.where(curve | on_pit, top, top * tow * line)
         target = np.minimum(np.minimum(free_speed, corner_cap * pace), approach)
-        late_pass = self._plan_steering(y, segment, road_gaps, target, released & race)
+        late_pass = self._plan_steering(y, segment, road_gaps, target, released & race, yellow)
         pit_room = inf
         if pit_active:
             pit_target, pit_x, pit_room = self._pit_motion(speed, braking)
             target[on_pit] = pit_target[on_pit]
             self.target_x[on_pit] = pit_x[on_pit]
+        runoff = self.runoff_until > self.time
+        spinning = self.spin_until > self.time
+        self.target_x[runoff] = self.runoff_x[runoff]
+        target[runoff] = np.minimum(target[runoff], 22.0)
+        target[spinning] = 12.0
+        pulling_off = self.retired & (self.problem == Problem.TERMINAL_DNF) & (self.x != self.runoff_x)
+        target[self.retired] = np.where(pulling_off[self.retired], 12.0, 0.0)
+        speed_limit = np.minimum(np.where(yellow, FCY_SPEED, inf), np.where(puncture, PUNCTURE_SPEED, inf))
+        speed_limit = np.minimum(speed_limit, np.where(self.repair, 0.45 * self.parameters[:, 0], inf))
+        target = np.minimum(target, speed_limit)
         next_x, swept = self._steering_step(gaps)
         target = np.where(self.grid_car & (self.progress < 0), np.minimum(target, GRID_SPEED), target)
 
@@ -682,10 +1033,20 @@ class Simulation:
         leader = np.argmin(body_gaps, axis=1)
         headway = body_gaps[rows, leader]
         congestion = np.zeros(len(y))
+        late_reaction = np.zeros(len(y), dtype=bool)
         # Anticipate queues. The separate hard constraint also covers sudden
         # scrubs, stopped cars, and simultaneously braking chains.
         if np.any(np.isfinite(headway)):
-            room = headway - MIN_HEADWAY - speed * self.driver_style[:, 2]
+            next_corner = np.min((CORNER_STARTS - y[:, None]) % TRACK_LENGTH, axis=1)
+            if self.crashes_enabled:
+                late_reaction = self._reaction_errors(
+                    race & ~yellow & (next_corner <= 110), headway, speed - speed[leader])
+            build_gap = (race & ~curve & (next_corner <= LOOKAHEAD) & (headway <= 45.0)
+                         & (speed > speed[leader] + 2.0) & (self.pass_leader < 0) & ~yellow & ~late_reaction)
+            target_gap = np.where(build_gap, 16.0, MIN_HEADWAY + speed * self.driver_style[:, 2])
+            room = headway - target_gap
+            lift = np.maximum(speed[leader], speed - 1.2 - 1.8 * np.clip((45 - headway) / 29, 0, 1))
+            target = np.where(build_gap, np.minimum(target, lift), target)
             follow = np.full(len(y), inf)
             near = headway <= 95
             follow[near] = np.where(
@@ -694,14 +1055,22 @@ class Simulation:
                 np.maximum(0, speed[leader[near]] + room[near] / 0.65),
             )
             congestion = np.clip((target - follow) / np.maximum(1.0, 0.15 * target), 0.0, 1.0) * race
-            target = np.minimum(target, follow)
+            target = np.where(late_reaction, target, np.minimum(target, follow))
         self.traffic_mem += TRAFFIC_ALPHA * (congestion - self.traffic_mem)
-        power = acceleration * mass * np.maximum(0, 1 - (speed / free_speed)**2)
+        after_corner = ~IS_CORNER[segment] & IS_CORNER[segment - 1]
+        launch_window = np.where(after_corner, np.maximum(0, 1 - elapsed_in_sector / 240), 0.0)
+        exit_priority = np.where(EXIT_PRIORITY[segment - 1], 0.02, 0.0)
+        launch = 1 + launch_window * (self.archetype_factors[:, 0] - 1 + exit_priority)
+        reset_power = np.where(self.problem == Problem.HYBRID_RESET, 0.75, 1.0)
+        power = (acceleration * mass * launch * PACE_POWER[self.pace_mode] * reset_power
+                 * np.maximum(0, 1 - (speed / free_speed)**2))
         change = np.clip(target - speed, -braking * DT, power * DT)
-        next_speed = speed + change
+        next_speed = np.minimum(speed + change, speed_limit)
+        next_speed[spinning] = np.minimum(12.0, speed_limit[spinning])
+        next_speed[self.retired & ~pulling_off] = 0.0
 
         over_limit = curve & (next_speed**2 / effective_radius > grip + 1e-10)
-        lost_grip = over_limit & (late_pass | self.speed_override)
+        lost_grip = over_limit & (late_pass | self.speed_override) & ~runoff & ~yellow
         if np.any(lost_grip):
             outside = -DIRECTIONS[segment[lost_grip]]
             self.target_x[lost_grip] = np.clip(self.x[lost_grip] + outside, -LANE_LIMIT, LANE_LIMIT)
@@ -714,8 +1083,24 @@ class Simulation:
         self.warnings += lost_grip
         self.overshoots += int(np.count_nonzero(lost_grip))
 
-        advance = np.minimum(0.5 * (speed + next_speed) * DT, pit_room)
+        advance = np.minimum(0.5 * (np.minimum(speed, speed_limit) + next_speed) * DT, pit_room)
+        if self.crashes_enabled:
+            # Resolve physical contact on the provisional trajectories before
+            # applying the conservative 7 m traffic envelope.
+            self._check_crashes(road_gaps, next_x, advance, next_speed, speed)
+            if self.time < self.fcy_until:
+                speed_limit = np.minimum(speed_limit, FCY_SPEED)
+                next_speed = np.minimum(next_speed, speed_limit)
+            advance = np.minimum(advance, 0.5 * (np.minimum(speed, speed_limit) + next_speed) * DT)
+        advance[self.retired & ~pulling_off] = 0.0
         room = np.maximum(0, body_gaps - MIN_HEADWAY - 1e-9)
+        room[late_reaction & (self.reaction_until > self.time)] = inf
+        if np.any(yellow) or self.time < self.fcy_until:
+            # Keep longitudinal order under neutralization even across lanes.
+            controlled = race & (yellow | (self.time < self.fcy_until))
+            order_room = np.where(controlled[:, None] & controlled & (road_gaps <= 100),
+                                  np.maximum(0, road_gaps - 1e-6), inf)
+            room = np.minimum(room, order_room)
         safe = advance
         # For each pair whose boxes overlap laterally, a follower may use its available
         # room plus its leader's safe motion. Propagate reductions around the
@@ -726,6 +1111,7 @@ class Simulation:
                 break
             safe = limited
         self.speed = np.where(safe < advance, np.minimum(next_speed, safe / DT), next_speed)
+        self.speed[self.retired & (next_x == self.runoff_x)] = 0.0
         self.progress += safe
         self._time_laps(safe)
         self.vx = (next_x - self.x) / DT
@@ -756,15 +1142,18 @@ class Simulation:
 
     def snapshot(self) -> dict:
         """Return metrics and fleet data with each class ordered by race progress."""
-        hy_order = np.argsort(-self.progress[:self.hypercars], kind="stable")
-        gt_order = self.hypercars + np.argsort(-self.progress[self.hypercars:], kind="stable")
-        gaps = -np.diff(self.progress[hy_order])
+        order = np.lexsort((-self.progress, self.retired))
+        hy_order = order[order < self.hypercars]
+        gt_order = order[order >= self.hypercars]
+        gaps = -np.diff(self.progress[hy_order[~self.retired[hy_order]]])
+        live = order[~self.retired[order]]
         y = self.progress % TRACK_LENGTH
-        tire = tire_scalar(self.tire_temp, self.tire_wear)
+        tire = tire_scalar(self.tire_temp, self.tire_wear) * self.damage_grip
+        tire *= np.where(self.problem == Problem.PUNCTURE, 0.82, 1.0)
         laps = int(np.sum(self.laps[:self.hypercars]))
         cars = []
-        for order in (hy_order, gt_order):
-            for rank, i in enumerate(order, start=1):
+        for class_order in (hy_order, gt_order):
+            for rank, i in enumerate(class_order, start=1):
                 entry = self.entries[i]
                 cars.append({
                     "id": entry.id, "class": entry.category, "model": entry.model,
@@ -773,7 +1162,7 @@ class Simulation:
                     "vx": float(self.vx[i]), "decel": float(self.decel[i]), "sigma_air": float(self.sigma_air[i]),
                     "v": float(self.speed[i]), "laps": int(self.laps[i]),
                     "last_lap": float(self.last_lap[i]) if self.laps[i] else None,
-                    "gap": float(self.progress[order[0]] - self.progress[i]),
+                    "gap": max(0.0, float(self.progress[class_order[0]] - self.progress[i])),
                     "tire": float(tire[i]), "track_limits_warnings": int(self.warnings[i]),
                     "tire_grip": float(tire[i]), "tire_temp": float(self.tire_temp[i]),
                     "tire_wear": float(self.tire_wear[i]), "fuel_frac": float(self.fuel_frac[i]),
@@ -781,11 +1170,20 @@ class Simulation:
                     "pit_phase": PitPhase(self.pit_phase[i]).name.lower(), "pit_box": float(self.pit_box[i]),
                     "pit_remaining": float(self.pit_remaining[i]), "pit_total": float(self.pit_total[i]),
                     "pit_fresh_tires": bool(self.pit_fresh_tires[i]), "pit_stops": int(self.pit_stops[i]),
+                    "pace_mode": PaceMode(self.pace_mode[i]).name,
+                    "problem": Problem(self.problem[i]).name,
+                    "repair_pending": bool(self.repair[i]), "dnf": bool(self.retired[i]),
+                    "spin_remaining": max(0.0, float(self.spin_until[i] - self.time)),
                 })
         return {
             "time": self.time, "generation": self.generation, "hypercars": self.hypercars,
             "stint_speed": self.stint_speed,
-            "leader_id": self.entries[int(np.argmax(self.progress))].id if self.entries else None,
+            "leader_id": self.entries[live[0]].id if live.size else None,
+            "crashes_enabled": self.crashes_enabled, "problems_enabled": self.problems_enabled,
+            "fcy_remaining": max(0.0, self.fcy_until - self.time),
+            "local_yellows": [{"y": float(at), "remaining": until - self.time} for at, until in self.local_yellows
+                              if until > self.time],
+            "incidents": list(self.incidents),
             "gt3": self.gt3, "gap_std": float(np.std(gaps)) if gaps.size else 0.0,
             "p1_p2_gap": float(gaps[0]) if gaps.size else 0.0,
             "avg_hy_lap": float(np.sum(self.lap_times[:self.hypercars]) / laps) if laps else None,
