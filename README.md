@@ -43,7 +43,7 @@ Physics advances in fixed 0.05 s ticks independently of the 30 Hz WebSocket stre
 
 The strip shows five lateral guides from −2 to +2. The asphalt extends from −1.15 to +1.15 and the rest is runoff. Cars steer continuously at up to 2.2 lateral units per simulated second. The racing line uses cosine interpolation between each bend's turn-in, apex and exit points. The car's deviation from that line changes its effective radius, and both dashboard views draw the lateral position from the physics snapshot.
 
-Each car has a 3.6 × 1.5 m footprint. Cars whose centers are less than 0.72 lateral units apart normally keep at least 12.4 m of longitudinal headway, including during steering and across start/finish. With crashes enabled, swept contact is checked against an 11.8 m by 0.84 lateral-unit hitbox. Both map views draw fixed-size sprites at 23% of the asphalt width. A slower lead car within 28 m can trigger a pass on a straight. The car checks offsets −1, −0.5, 0, +0.5 and +1 for traffic within 13 m behind or 22 m ahead and less than 0.75 lateral units from that offset. Hover over or select a car to see its footprint, collision box and headway on the overview and diagnostic strip. A late pass or externally forced speed that exceeds available grip triggers an immediate 18% speed scrub and a rate-limited outward move, subject to clearance.
+Each car has a 3.6 × 1.5 m footprint. Cars whose centers are less than 0.72 lateral units apart normally keep at least 12.4 m of longitudinal headway, including during steering and across start/finish. With crashes enabled, swept contact is checked against an 11.8 m by 0.84 lateral-unit hitbox. Both map views draw fixed-size sprites at 23% of the asphalt width. On a straight or gentle curve, a car in the wake can begin a pass at a gap of 8–42 m if its potential speed exceeds the leader’s by more than 0.4 m/s. Passing uses offsets −0.85 and +0.85, checked for 18 m of forward and 13 m of rear clearance. On passing terrain the following controller brakes for a blocked lane within 18 m when there is no safe passing lane. Hard collision clearance still applies throughout the move. A passing car gets a 1.2% drag reduction within the 4–35 m wake window. Hover over or select a car to see its footprint, collision box and headway on the overview and diagnostic strip. A late pass or externally forced speed that exceeds available grip triggers an immediate 18% speed scrub and a rate-limited outward move, subject to clearance.
 
 Run the headless regression suite with `python -m unittest -v`.
 
@@ -51,7 +51,7 @@ Run the headless regression suite with `python -m unittest -v`.
 
 Manufacturer archetypes vary top speed, grip, exit response, wear and mechanical hazard. Porsche 963 and the LMGT3 models without a listed archetype keep the class baseline with seeded driver variation. A car can lift to leave 16 m before a blocked corner approach. Corners that feed a long straight use an earlier brake marker and a slightly lower entry target. PUSH uses more fuel and tires to attack or cover pit laps. SAVE stretches a stint or manages time behind an LMGT3 train.
 
-The dashboard starts with **Crashes** and **Mechanical Problems** off. Enable either independently in Race controls. Switching a feature off prevents new events of that type while current damage, service and flag periods continue. The default mechanical rate is 0.15 per car per simulated hour before manufacturer scaling. The incident feed records race-control and team radio messages, while the leaderboard shows pace modes and retirements. Full Course Yellow limits the field to 80 km/h.
+The dashboard starts with **Crashes** and **Mechanical Problems** off. Enable either independently in Race controls. Switching a feature off prevents new events of that type while current damage, service and flag periods continue. The default mechanical rate is 0.15 per car per simulated hour before manufacturer scaling. The incident feed records race-control and team radio messages, while the leaderboard shows pace modes and retirements. Full Course Yellow limits the field to 80 km/h. A collision starts an eight-second cooldown for that pair. A spinning car gets four seconds of lateral contact protection as it recovers.
 
 To demonstrate a specific fault, choose it under **Demo problem**, click **Target car**, then click a car in a circuit view or on the leaderboard. The control applies one fault per use, even while paused or with random mechanical problems off.
 
@@ -65,7 +65,7 @@ The AI targets 83.3% of the reference grip-limited corner speed for Hypercar and
 | --- | ---: | ---: | ---: |
 | `Simulation(1, 0, seed=42)` | 3:28.017 | 3:27.028 | 0 |
 | `Simulation(0, 1, seed=42)` | 3:57.613 | 3:56.640 | 0 |
-| `Simulation(12, 0, seed=42)` | 3:27.234–3:36.385 | 3:26.455–3:28.349 | 0 |
+| `Simulation(12, 0, seed=42)` | 3:26.996–3:32.785 | 3:26.241–3:28.050 | 0 |
 
 The solo runs isolate clean air. In a full Hypercar grid, launch traffic spreads out the first laps. [FIA WEC 2025 Le Mans race classification](https://www.fiawec.com/en/race/summary/4933)
 
@@ -76,7 +76,7 @@ The car sprites simplify livery colours from multiple WEC seasons. [Iron Lynx Le
 
 ## Race audio
 
-Click **Sound ON** in the dashboard to unlock Web Audio. It follows P1 overall by default. The onboard selector can lock to another active car. The display shows the listening car, gear, RPM, and the number of nearby exterior voices. Up to four exterior cars fade in and out within 140 m. Procedural engines and effects play when sample files are missing or fail to decode.
+Click **Sound ON** in the dashboard to unlock Web Audio. It follows P1 overall by default. The onboard selector can lock to another active car. The display shows the listening car, gear, RPM, and the number of nearby exterior voices. Up to four exterior cars fade in and out within 140 m. The cockpit mix uses a filtered interior engine, transmission whine and road noise. Exterior voices pass through a quieter cabin bus. Onboard recordings are used only when identified as such, and blend into the engine as revs rise. Procedural engines and effects play when recordings are missing or fail to decode.
 
 Install the optional harvesting dependencies with `python -m pip install -r requirements-audio.txt`. Install FFmpeg and put it on PATH or supply its location with `--ffmpeg`. For YouTube, install a JavaScript runtime supported by yt-dlp, such as Node or Deno. The harvester enables Node when found on PATH.
 
@@ -86,4 +86,4 @@ python harvest_wec_audio.py --profile toyota_v6 --search-only --no-browser-cooki
 python harvest_wec_audio.py --source "toyota_v6=C:/recordings/gr010-onboard.wav"
 ```
 
-A run searches three results per profile, rejects unsuitable titles and durations, scores short windows by their pitch contour and loudness envelope, and writes WAV clips and a manifest under `static/audio/`. The Chrome authentication retry is only used after an authentication error. Use `--no-browser-cookies` to keep the run anonymous. Use recordings you have permission to download and reuse. The selected windows are acoustic candidates and can contain other sounds, so audition them before distribution. WAV files stay local by default.
+A run searches three results per profile, rejects unsuitable titles and durations, scores short windows by their pitch contour and loudness envelope, and writes WAV clips and a manifest under `static/audio/`. The Chrome authentication retry is only used after an authentication error. Use `--no-browser-cookies` to keep the run anonymous. Use recordings you have permission to download and reuse. The harvester checks the constructor in the video title and uses onboard-tagged sources for cockpit clips. The selected windows are acoustic candidates and can contain other sounds, so audition them before distribution. WAV files stay local by default.

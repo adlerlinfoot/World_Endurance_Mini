@@ -92,7 +92,7 @@ class SimulationTests(unittest.TestCase):
         sim.x[:] = [0.0, 0.0, -1.0]
         sim.speed[:] = sim.integrated_speed[:] = [55, 35, 55]
         sim.step()
-        self.assertEqual(sim.target_x[0], 1.0)
+        self.assertEqual(sim.target_x[0], 0.85)
         self.assertAlmostEqual(sim.x[0], MAX_LAT_RATE * DT)
         self.assertEqual(sim.pass_leader[0], 1)
         sim.step(65)
@@ -107,12 +107,51 @@ class SimulationTests(unittest.TestCase):
             sim.speed[:] = sim.integrated_speed[:] = [55, 35]
             sim.driver_style[0, 1] = 0.6 * side
             sim.step()
-            self.assertEqual(sim.target_x[0], side)
+            self.assertEqual(sim.target_x[0], side * 0.85)
             car = next(car for car in sim.snapshot()["cars"] if car["id"] == "HY-1")
             self.assertEqual(car["sigma_air"], 1.04)
             sim.step(85)
             self.assertGreater(sim.progress[0], sim.progress[1])
             self.assert_headway(sim)
+
+    def test_slipstream_commands_a_pass_before_headway_braking(self):
+        for flank_distance, can_pass in ((90, True), (9, False)):
+            with self.subTest(can_pass=can_pass):
+                sim = Simulation(4, 0)
+                sim.progress[:] = 3000 + np.array([0, 17, flank_distance, flank_distance])
+                sim.x[:] = [0, 0, -0.85, 0.85]
+                sim.speed[:] = sim.integrated_speed[:] = [55, 49, 55, 55]
+                sim.step()
+                if can_pass:
+                    self.assertEqual(abs(sim.target_x[0]), 0.85)
+                    self.assertEqual(sim.pass_leader[0], 1)
+                    self.assertGreater(sim.speed[0], 55)
+                else:
+                    self.assertEqual(sim.pass_leader[0], -1)
+                    self.assertLess(sim.speed[0], 55)
+                self.assert_headway(sim)
+
+    def test_identical_toyotas_pass_on_the_mulsanne(self):
+        sim = Simulation(10, 0)
+        field = [sim.entries.index(next(entry for entry in sim.entries if entry.number == number))
+                 for number in ("7", "8")]
+        trial = Simulation(2, 0)
+        trial.entries = [sim.entries[i] for i in field]
+        for array in ("parameters", "driver_style", "archetype_factors", "ballast_kg", "pace"):
+            values = getattr(sim, array)
+            getattr(trial, array)[:] = values[field[0]]
+        trial.progress[:] = [2100, 2120]
+        trial.x[:] = 0
+        trial.speed[:] = trial.integrated_speed[:] = 85
+        trial.step()
+        self.assertEqual(trial.pass_leader[0], 1)
+        for _ in range(380):
+            trial.step()
+            self.assert_headway(trial)
+            if trial.progress[0] > trial.progress[1] + MIN_HEADWAY:
+                break
+        self.assertGreater(trial.progress[0], trial.progress[1] + MIN_HEADWAY)
+        self.assertLess(trial.progress[0], 4030)
 
     def test_cosine_apex_and_surface_geometry(self):
         hairpin = next(s for s in SEGMENTS if s.name == "Mulsanne Corner Hairpin")
@@ -540,7 +579,69 @@ class RaceIncidentTests(unittest.TestCase):
             if enabled:
                 self.assertEqual(sim.incidents[-1]["kind"], "rub")
                 np.testing.assert_allclose(sim.aero, 0.96)
-                self.assertGreater(sim.impact_until[0], sim.time)
+                self.assertEqual(sim.impact_until[0, 1], 8.0)
+
+    @staticmethod
+    def check_contacts(sim, next_x=None):
+        y = sim.progress % TRACK_LENGTH
+        gaps = (y[None, :] - y[:, None]) % TRACK_LENGTH
+        np.fill_diagonal(gaps, np.inf)
+        sim._check_crashes(gaps, sim.x if next_x is None else next_x,
+                           np.zeros(len(y)), sim.speed.copy(), sim.speed)
+
+    def test_impact_cooldown_is_per_pair_and_contact_must_end(self):
+        sim = Simulation(3, 0, crashes_enabled=True)
+        sim.x[:] = 0
+        sim.impact_rng = self.FixedRandom(0.2)
+        sim.progress[:] = [3000, 3006, 3100]
+        self.check_contacts(sim)
+        sim.steps = round(1 / DT)
+        sim.progress[:] = [3000, 3100, 3006]
+        self.check_contacts(sim)
+        self.assertEqual(len(sim.incidents), 2)
+        self.assertEqual(sim.impact_until[0, 1], 8.0)
+        self.assertEqual(sim.impact_until[0, 2], 9.0)
+
+        sim.steps = round(8 / DT) - 1
+        sim.progress[:] = [3000, 3006, 3100]
+        self.check_contacts(sim)
+        self.assertEqual(len(sim.incidents), 2)
+        sim.steps += 1
+        self.check_contacts(sim)
+        self.assertEqual(len(sim.incidents), 3)
+        sim.steps += round(9 / DT)
+        self.check_contacts(sim)
+        self.assertEqual(len(sim.incidents), 3)
+
+    def test_spin_rejoin_ghosts_side_contact_for_four_seconds(self):
+        sim = Simulation(3, 0, crashes_enabled=True)
+        sim.impact_rng = self.FixedRandom(0.0)
+        sim._impact(0, 1, 32, sim.speed.copy())
+        # The car can wait more than four seconds for a gap. Its protection
+        # clock starts on the first actual steering step back toward the road.
+        sim.steps = round(8.0 / DT)
+        self.assertTrue(sim._ghost_rejoin()[0])
+        self.assertTrue(sim.rejoin_pending[0])
+        sim.progress[:] = [3000, 3100, 3006]
+        sim.x[:] = [1.85, -1.85, 0.94]
+        sim.step()
+        self.assertLess(sim.x[0], 1.85)
+        self.assertFalse(sim.rejoin_pending[0])
+        self.assertEqual(sim.no_collision_until[0], 12.0)
+        self.assertEqual([incident["kind"] for incident in sim.incidents], ["spin"])
+
+        sim.x[2] = 0.94
+        self.check_contacts(sim)
+        sim.steps = round(12.0 / DT)
+        self.assertFalse(sim._ghost_rejoin()[0])
+        self.check_contacts(sim)
+        self.assertEqual(len(sim.incidents), 1)
+
+        sim.progress[2] = sim.progress[0] + 20
+        self.check_contacts(sim)
+        sim.progress[2] = sim.progress[0] + 6
+        self.check_contacts(sim)
+        self.assertEqual([incident["kind"] for incident in sim.incidents], ["spin", "rub"])
 
     def test_larger_hitbox_catches_close_contact_across_start_finish(self):
         for gap, lateral, expected in ((11.6, 0.78, True), (11.6, 1.17, False), (13.0, 0.78, False)):

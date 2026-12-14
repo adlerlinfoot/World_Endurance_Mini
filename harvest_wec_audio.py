@@ -22,6 +22,7 @@ from scipy import signal
 
 
 SEARCHES = {
+    "porsche_v8": "Porsche 963 cockpit pure sound WEC onboard lap Le Mans",
     "toyota_v6": "Toyota GR010 Hybrid pure sound testing onboard",
     "bmw_v8": "BMW M Hybrid V8 pure sound testing onboard",
     "ferrari_v6": "Ferrari 499P pure sound testing onboard",
@@ -32,13 +33,31 @@ SEARCHES = {
     "gt3_mix": "LMGT3 Porsche 911 GT3 R Ferrari 296 GT3 pure sound onboard",
     "pit_and_ev": "LMDh pit stop electric mode bump start pure sound",
 }
+MODEL_TITLES = {
+    key: re.compile(pattern, re.I) for key, pattern in {
+        "porsche_v8": r"Porsche.*963|Porsche Penske Motorsport|Porsche\s*#6\s+Kevin Estre",
+        "toyota_v6": r"GR[ -]?010|Toyota.{0,35}Hypercar",
+        "bmw_v8": r"BMW.{0,35}(?:Hybrid V8|V8 Hypercar)",
+        "ferrari_v6": r"499P",
+        "cadillac_v8": r"V[ -]?Series\.?R|Cadillac.{0,35}(?:GTP|Hypercar|LMDh)",
+        "alpine_v6": r"A424|Alpine.{0,35}Hypercar",
+        "peugeot_v6": r"9X8|Peugeot.{0,35}Hypercar",
+        "aston_v12": r"Valkyrie|Aston Martin.{0,35}Hypercar",
+        "gt3_mix": r"GT[ -]?3|296|911|Corvette.{0,20}Z06",
+        "pit_and_ev": r"pit|electric|hybrid|start",
+    }.items()
+}
+ONBOARD_REFERENCES = {
+    "porsche_v8": ("https://www.youtube.com/watch?v=CJikKb2x7jQ", "https://www.youtube.com/watch?v=mFCIXcsflAg"),
+    "toyota_v6": ("https://www.youtube.com/watch?v=N2yoZjeZ3Xo",),
+}
 STATES = ("int_on_throttle", "int_off_throttle", "ext_chase", "ext_flyby")
 EVENTS = ("ev_whine", "ice_bump_start", "pit_limiter", "gear_grind_fault")
 REJECTED = re.compile(
     r"highlights|review|interview|commentary|podcast|gameplay|sim.?racing|gran turismo|"
     r"assetto corsa|iracing|forza motorsport|le mans ultimate", re.I
 )
-ONBOARD = re.compile(r"on.?board|cockpit|driver.?view|\bpov\b", re.I)
+ONBOARD = re.compile(r"on.?board|in.?car|cockpit|driver.?view|\bpov\b", re.I)
 TRACKSIDE = re.compile(r"track.?side|fly.?by|pass.?by|exterior|external|off.?board", re.I)
 AUTH_REQUIRED = re.compile(r"sign.?in|log.?in|authentication|confirm you.re not a bot|cookies.from.browser", re.I)
 SAMPLE_RATE = 22_050
@@ -85,8 +104,12 @@ def yt_dlp(arguments, *, browser_cookies, timeout):
 def search(key, browser_cookies):
     result = yt_dlp(["--skip-download", "--dump-json", f"ytsearch3:{SEARCHES[key]}"],
                     browser_cookies=browser_cookies, timeout=85)
+    yield from matching_sources(key, result.stdout)
+
+
+def matching_sources(key, metadata):
     seen = set()
-    for line in result.stdout.splitlines():
+    for line in metadata.splitlines():
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:
@@ -95,7 +118,7 @@ def search(key, browser_cookies):
             continue
         duration, title, video_id = entry.get("duration"), entry.get("title") or "", entry.get("id") or ""
         if (not isinstance(duration, (int, float)) or not 60 < duration < 900 or REJECTED.search(title)
-                or "Gaming" in (entry.get("categories") or [])
+                or "Gaming" in (entry.get("categories") or []) or not MODEL_TITLES[key].search(title)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or video_id in seen):
             continue
         seen.add(video_id)
@@ -103,7 +126,21 @@ def search(key, browser_cookies):
 
 
 def download_sources(key, root, browser_cookies, ffmpeg):
-    for url, title, video_id in search(key, browser_cookies):
+    try:
+        candidates = list(search(key, browser_cookies))
+    except subprocess.TimeoutExpired:
+        LOGGER.warning("Search timed out for %s.", key)
+        candidates = []
+    for reference in ONBOARD_REFERENCES.get(key, ()):
+        if any(url == reference for url, _, _ in candidates):
+            continue
+        try:
+            result = yt_dlp(["--skip-download", "--dump-json", reference],
+                            browser_cookies=browser_cookies, timeout=45)
+            candidates.extend(matching_sources(key, result.stdout))
+        except subprocess.TimeoutExpired:
+            LOGGER.warning("Onboard reference timed out: %s", reference)
+    for url, title, video_id in candidates:
         output = root / f"{video_id}.wav"
         if not output.is_file():
             options = ["--format", "bestaudio/best", "--extract-audio", "--audio-format", "wav",
@@ -165,8 +202,8 @@ def classify(center, envelope, *, perspective, shared, title):
             scores["ext_flyby"] = crest + bonus
         if abs(slope) < 400 and rms >= 0.045 and crest < 2.5:
             scores["ext_chase"] = min(1, rms * 4) - spread - abs(slope) / 900 + bonus
-    if perspective != "trackside":
-        bonus = 0.7 if perspective == "onboard" else 0
+    if perspective == "onboard":
+        bonus = 0.7
         if slope < -180 and (spread > 0.10 or crest > 1.3):
             scores["int_off_throttle"] = min(3, -slope / 420) + spread + bonus
         if -160 <= slope <= 1700 and crest < 2.7:
@@ -232,6 +269,8 @@ def save_clip(output, filename, candidate, audio, *, loop):
     temporary.replace(filepath)
     return {
         "file": filename, "source": candidate.source.reference, "title": candidate.source.title,
+        "perspective": "onboard" if ONBOARD.search(candidate.source.title) else
+                       "trackside" if TRACKSIDE.search(candidate.source.title) else "unknown",
         "start_seconds": round(candidate.start / SAMPLE_RATE, 3),
         "duration_seconds": round(len(samples) / SAMPLE_RATE, 3),
     }
@@ -263,9 +302,19 @@ def build_manifest(keys, output, local, *, ffmpeg=None, browser_cookies=True):
         filename = entry.get("file") if isinstance(entry, dict) else None
         return isinstance(filename, str) and Path(filename).name == filename and (output / filename).is_file()
 
-    profiles = {key: {state: [clip for clip in states.get(state, []) if available(clip)]
-                      for state in STATES} for key, states in profiles.items()
-                if key in SEARCHES and isinstance(states, dict)}
+    def valid_profile_clip(key, state, clip):
+        if not available(clip):
+            return False
+        if not str(clip.get("source", "")).startswith("https://www.youtube.com/"):
+            return True
+        title = clip.get("title") or ""
+        return bool(MODEL_TITLES[key].search(title) and (not state.startswith("int_") or ONBOARD.search(title)))
+
+    profiles = {
+        key: {state: [clip for clip in states.get(state, []) if valid_profile_clip(key, state, clip)]
+              for state in STATES}
+        for key, states in profiles.items() if key in SEARCHES and isinstance(states, dict)
+    }
     events = {state: clip for state, clip in events.items() if state in EVENTS and available(clip)}
     with tempfile.TemporaryDirectory(prefix="wec-audio-") as directory:
         for key in keys:

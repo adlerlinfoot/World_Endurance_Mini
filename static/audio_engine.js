@@ -2,6 +2,8 @@
 
 (() => {
   const HORIZON = 140;
+  const COCKPIT_EXTERIOR_GAIN = 0.36;
+  const ONBOARD_TITLE = /on.?board|in.?car|cockpit|driver.?view|\bpov\b/i;
   const rosterOrder = new Intl.Collator(undefined, { numeric: true });
   const RATIOS = [3.10, 2.35, 1.85, 1.50, 1.25, 1.06];
   const PROFILES = {
@@ -71,13 +73,21 @@
     const samples = buffer.getChannelData(0);
     const [frequency, tone] = TIMBRES[key] || TIMBRES.bmw_v8;
     const off = state === "int_off_throttle";
+    const road = state === "cabin_road";
+    const firingOrder = key === "aston_v12" ? 6 : key.endsWith("v6") ? 3 : 4;
     const tau = 2 * Math.PI, sin = Math.sin;
     let seed = 1979, lowNoise = 0;
     for (let i = 0; i < samples.length; i++) {
       const t = i / hz, u = t / duration;
       const phase = tau * (ev ? 680 : limiter ? 105 : frequency) * t;
       let sample;
-      if (ev) {
+      if (road) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const noise = seed / 2147483648 - 1;
+        lowNoise = 0.88 * lowNoise + 0.12 * noise;
+        sample = 0.78 * lowNoise + 0.17 * noise;
+        sample *= Math.min(1, 100 * u, 100 * (1 - u));
+      } else if (ev) {
         sample = 0.22 * sin(phase) + 0.07 * sin(1.5 * phase) + 0.04 * sin(2 * phase);
         sample *= 0.92 + 0.08 * sin(tau * 6 * t);
       } else if (!loop) {
@@ -93,9 +103,11 @@
       } else {
         const pulse = 0.7 + 0.3 * sin(phase);
         const texture = sin(tau * 29 * t) * sin(tau * 181 * t);
-        sample = 0.26 * sin(phase) + 0.12 * sin(2 * phase) + 0.11 * tone * sin(4 * phase)
-          + 0.08 * tone * sin(7 * phase) + (off ? 0.13 : 0.05) * texture * pulse;
-        if (off) sample *= 0.62 + 0.28 * sin(tau * 16 * t) + 0.10 * sin(tau * 23 * t);
+        const combustion = firingOrder * phase + 0.13 * sin(phase);
+        sample = 0.15 * sin(phase) + 0.10 * sin(2 * phase) + 0.22 * sin(combustion)
+          + 0.12 * tone * sin(2 * combustion) + 0.06 * tone * sin(3 * combustion)
+          + (off ? 0.10 : 0.035) * texture * pulse;
+        if (off) sample *= 0.65 + 0.25 * sin(tau * 16 * t) + 0.10 * sin(tau * 23 * t);
         if (limiter) sample *= 0.40 + 0.60 * (0.5 + 0.5 * sin(tau * 18 * t)) ** 3;
       }
       samples[i] = sample;
@@ -121,8 +133,12 @@
     request(key, state, id) {
       const signature = key + ":" + state + ":" + id;
       return this.manifest.then(manifest => {
-        const clips = key === "shared" ? [manifest?.events?.[state]] : manifest?.profiles?.[key]?.[state];
-        if (!Array.isArray(clips) || !clips.length) return null;
+        const entries = key === "shared" ? [manifest?.events?.[state]] : manifest?.profiles?.[key]?.[state];
+        if (!Array.isArray(entries)) return null;
+        // Older manifests could tag an ambiguous trackside source as interior.
+        const clips = state.startsWith("int_") ? entries.filter(clip =>
+          clip?.perspective === "onboard" || ONBOARD_TITLE.test(clip?.title || "")) : entries;
+        if (!clips.length) return null;
         const file = clips[variation(id + state, clips.length)]?.file;
         if (typeof file !== "string" || !/^[a-z0-9_-]+\.wav$/i.test(file)) return null;
         if (!this.files.has(file)) {
@@ -152,6 +168,7 @@
       this.ctx = samples.ctx;
       this.bus = bus;
       this.rate = 1;
+      this.cockpit = state.startsWith("int_");
       this.parts = new Set();
       this.closed = false;
       this.swap(samples.fallback(key, state, true), false);
@@ -162,14 +179,21 @@
 
     swap(buffer, blend) {
       const now = this.ctx.currentTime;
-      for (const part of this.parts) this.stopPart(part, now, 0.2);
+      if (!this.cockpit || !blend) for (const part of this.parts) this.stopPart(part, now, 0.2);
       const source = this.ctx.createBufferSource(), gain = this.ctx.createGain();
       source.buffer = buffer;
       source.loop = true;
       source.playbackRate.value = this.rate;
       gain.gain.value = blend ? 0 : 1;
       source.connect(gain).connect(this.bus);
-      const part = { source, gain, stopping: false };
+      let trim = 1;
+      if (this.cockpit && blend) {
+        const channel = buffer.getChannelData(0);
+        let energy = 0;
+        for (const value of channel) energy += value ** 2;
+        trim = clamp(0.21 / Math.max(0.01, Math.sqrt(energy / channel.length)), 0.45, 1.8);
+      }
+      const part = { source, gain, recording: blend, trim, stopping: false };
       this.parts.add(part);
       source.onended = () => {
         source.disconnect();
@@ -177,7 +201,7 @@
         this.parts.delete(part);
       };
       source.start(now);
-      if (blend) target(gain.gain, 1, now, 0.035);
+      if (blend && !this.cockpit) target(gain.gain, 1, now, 0.035);
     }
 
     stopPart(part, now, fade) {
@@ -187,9 +211,14 @@
       part.source.stop(now + fade);
     }
 
-    pitch(rate, now) {
+    pitch(rate, now, recordingMix = 1) {
       this.rate = rate;
-      for (const part of this.parts) target(part.source.playbackRate, rate, now, 0.035);
+      const blend = this.cockpit && [...this.parts].some(part => part.recording) ? recordingMix : 0;
+      for (const part of this.parts) {
+        const partRate = this.cockpit && part.recording ? clamp(1 + (rate - 1) * 0.7, 0.68, 1.22) : rate;
+        target(part.source.playbackRate, partRate, now, 0.035);
+        if (this.cockpit) target(part.gain.gain, part.recording ? blend * part.trim : 1 - blend, now, 0.105);
+      }
     }
 
     stop(now) {
@@ -236,6 +265,9 @@
             compressor.threshold.value = -14;
             compressor.ratio.value = 3;
             this.master.connect(compressor).connect(this.ctx.destination);
+            this.exterior = this.ctx.createGain();
+            this.exterior.gain.value = COCKPIT_EXTERIOR_GAIN;
+            this.exterior.connect(this.master);
             this.samples = new Samples(this.ctx);
             for (const event of ["ev_whine", "ice_bump_start", "pit_limiter", "gear_grind_fault"]) {
               this.samples.request("shared", event, "shared");
@@ -297,8 +329,19 @@
       if (!this.onboard) return;
       const voice = this.onboard;
       target(voice.presence.gain, 0, now, 0.035);
+      target(voice.whine.gain, 0, now, 0.035);
+      target(voice.road.gain.gain, 0, now, 0.035);
+      voice.road.loop.stop(now);
+      voice.transmission.stop(now + 0.18);
       for (const { loop } of Object.values(voice.channels)) loop.stop(now);
-      setTimeout(() => { voice.presence.disconnect(); voice.cut.disconnect(); }, 240);
+      setTimeout(() => {
+        voice.presence.disconnect();
+        voice.cut.disconnect();
+        voice.cabin.disconnect();
+        voice.whine.disconnect();
+        voice.road.gain.disconnect();
+        voice.transmission.disconnect();
+      }, 240);
       this.onboard = null;
     }
 
@@ -329,9 +372,23 @@
       if (this.onboard?.id === car.id) return this.onboard;
       this.releaseOnboard(now);
       const presence = this.ctx.createGain(), cut = this.ctx.createGain();
+      const chassis = this.ctx.createBiquadFilter(), cabin = this.ctx.createBiquadFilter();
+      chassis.type = "lowshelf";
+      chassis.frequency.value = 240;
+      chassis.gain.value = 3;
+      cabin.type = "lowpass";
+      cabin.frequency.value = 2000;
+      cabin.Q.value = 0.55;
       presence.gain.value = 0;
-      presence.connect(cut).connect(this.master);
-      const voice = { id: car.id, presence, cut, channels: {} };
+      presence.connect(cut).connect(chassis).connect(cabin).connect(this.master);
+
+      const transmission = this.ctx.createOscillator(), whine = this.ctx.createGain();
+      transmission.type = "triangle";
+      whine.gain.value = 0;
+      transmission.connect(whine).connect(cabin);
+      transmission.start(now);
+      const road = this.channel(cabin, profile(car), "cabin_road", car.id);
+      const voice = { id: car.id, presence, cut, cabin, transmission, whine, road, channels: {} };
       this.onboard = voice;
       return voice;
     }
@@ -343,6 +400,14 @@
       const braking = clamp((car.decel || 0) / 13, 0, 1);
       const throttle = clamp(car.throttle ?? (1 - braking), 0, 1);
       const demand = throttle * (1 - braking);
+      const roadSpeed = clamp(car.v / 85, 0, 1);
+      const revWeight = clamp((drive.rpm - 3600) / 2600, 0, 1);
+      const recorded = 0.94 * revWeight ** 2 * (3 - 2 * revWeight);
+      target(voice.cabin.frequency, 1250 + 1650 * roadSpeed + 650 * demand, now, 0.11);
+      target(voice.transmission.frequency, 175 + car.v * (7.5 + 0.38 * drive.gear), now, 0.075);
+      target(voice.whine.gain, !paused && state === "drive" ? roadSpeed * (0.022 + 0.018 * braking) : 0, now);
+      target(voice.road.gain.gain, paused ? 0 : 0.18 * roadSpeed ** 1.25, now, 0.11);
+      voice.road.loop.pitch(0.7 + 0.6 * roadSpeed, now);
       const channels = {
         int_on_throttle: state === "drive" ? demand : 0,
         int_off_throttle: state === "drive" ? 1 - demand : 0,
@@ -361,7 +426,7 @@
         const rate = name === "ev_whine" ? 0.50 + 0.88 * clamp(car.v * 3.6 / 65, 0, 1)
           : name === "pit_limiter" ? 0.42 + 0.60 * clamp(car.v * 3.6 / 60, 0, 1)
             : drive.rpm / 7100;
-        channel.loop.pitch(rate, now);
+        channel.loop.pitch(rate, now, recorded);
       }
       target(voice.presence.gain, paused ? 0 : 0.72, now, 0.065);
       if (state === "drive" && drive.upshift && !drive.bump) {
@@ -383,7 +448,7 @@
       if (state === "ext_flyby") source.playbackRate.linearRampToValueAtTime(rate * 0.80, now + 0.55);
       gain.gain.value = volume;
       stereo.pan.value = pan;
-      source.connect(gain).connect(stereo).connect(this.master);
+      source.connect(gain).connect(stereo).connect(state === "ext_flyby" ? this.exterior : (this.onboard?.cabin || this.master));
       source.onended = () => { source.disconnect(); gain.disconnect(); stereo.disconnect(); };
       source.start(now);
     }
@@ -395,7 +460,7 @@
       filter.type = "lowpass";
       filter.frequency.value = 4000;
       filter.Q.value = 0.4;
-      filter.connect(stereo).connect(gain).connect(this.master);
+      filter.connect(stereo).connect(gain).connect(this.exterior);
       Object.assign(slot, { carId: car.id, filter, stereo, gain, absentSince: null,
         loop: new AudioLoop(this.samples, profile(car), "ext_chase", car.id, filter) });
       this.samples.request(profile(car), "ext_flyby", car.id);
