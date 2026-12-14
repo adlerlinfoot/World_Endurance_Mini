@@ -4,13 +4,14 @@ import unittest
 
 import numpy as np
 
-from sim_core import MIN_HEADWAY, TRACK_LENGTH, Simulation
+from sim_core import DT, LANE_CHANGE_TIME, MIN_HEADWAY, TRACK_LENGTH, Simulation
 
 
 class SimulationTests(unittest.TestCase):
     def assert_headway(self, sim):
-        for lane in range(-2, 3):
-            positions = np.sort(sim.progress[sim.lane == lane] % TRACK_LENGTH)
+        reserved = sim._lane_masks()
+        for lane in range(5):
+            positions = np.sort(sim.progress[(reserved & (1 << lane)) != 0] % TRACK_LENGTH)
             if len(positions) < 2:
                 continue
             gaps = np.diff(positions, append=positions[0] + TRACK_LENGTH)
@@ -37,13 +38,33 @@ class SimulationTests(unittest.TestCase):
             np.testing.assert_array_equal(lanes[::2], -1)
             np.testing.assert_array_equal(lanes[1::2], 1)
             self.assertTrue(np.all(np.diff(positions[::2]) == np.diff(positions[::2])[0]))
-        self.assertTrue(np.all((sim.progress >= 0) & (sim.progress < 1050)))
+        self.assertEqual(sim.progress[0], 0)
+        self.assertTrue(np.all((sim.progress > -426) & (sim.progress <= 0)))
         self.assertGreater(sim.progress[22], sim.progress[23])
         self.assertEqual(len(set(sim.speed)), 1)
         self.assert_headway(sim)
         positions = sim.progress.copy()
+        lanes = sim.lane.copy()
+        sim.step(30)
+        np.testing.assert_array_equal(sim.lateral, lanes)
+        self.assertEqual(sim.timed_from[0], 0)
+        self.assertGreater(sim.timed_from[1], 0)
         sim.step(200).reset()
         np.testing.assert_array_equal(sim.progress, positions)
+
+    def test_lane_change_takes_time_and_reserves_both_lanes(self):
+        sim = Simulation(2, 0)
+        sim.progress[:] = [500, 100]
+        sim.step()
+        self.assertEqual(sim.lane[0], -1)
+        self.assertGreater(sim.lateral[0], -1)
+        self.assertLess(sim.lateral[0], -0.95)
+        self.assertEqual(sim._lane_masks()[0], 0b00110)
+        sim.step(round(LANE_CHANGE_TIME / DT) - 2)
+        self.assertLess(sim.lateral[0], 0)
+        sim.step()
+        self.assertEqual(sim.lateral[0], 0)
+        self.assertEqual(sim._lane_masks()[0], 0b00100)
 
     def test_gt3_injection_preserves_hypercar_state(self):
         sim = Simulation(12, 0).step(900)
@@ -71,7 +92,9 @@ class SimulationTests(unittest.TestCase):
         sim.lane[0] = -1
         sim.speed[0] = 75
         sim.step()
-        self.assertEqual(sim.lane[0], -2)
+        self.assertEqual(sim.lane[0], -1)
+        self.assertEqual(sim.lane_target[0], -2)
+        self.assertLess(sim.lateral[0], -1)
         self.assertEqual(sim.warnings[0], 1)
         self.assertEqual(sim.overshoots, 1)
         self.assertLess(sim.speed[0], 60)

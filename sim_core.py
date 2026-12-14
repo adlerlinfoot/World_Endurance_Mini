@@ -16,10 +16,20 @@ SAFETY_BUFFER = 2.2
 MIN_HEADWAY = CAR_LENGTH + SAFETY_BUFFER
 LOOKAHEAD = 260.0
 WAKE_LENGTH = 45.0
-GRID_FRONT = 940.0
-GRID_ROW_SPACING = 32.0
+GRID_ROW_SPACING = 14.0
 GRID_STAGGER = 3.0
-GRID_SPEED = 35.0
+GRID_SPEED = 18.0
+GRID_LANE_HOLD = 85.0  # metres past start/finish before changing lanes
+LANE_CHANGE_TIME = 0.95
+CROSS_TRACK_TIME = 1.45
+TRACTION_PUSH_TIME = 0.50
+
+
+def lane_mask(source, target):
+    """Bit mask of every lane swept between two lateral positions."""
+    left = np.floor(np.minimum(source, target)).astype(int) + 2
+    right = np.ceil(np.maximum(source, target)).astype(int) + 2
+    return (2 << right) - (1 << left)
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,8 +186,15 @@ class Simulation:
         self.entries: list[Entry] = []
         self.progress = np.empty(0)
         self.start = np.empty(0)
-        self.joined_at = np.empty(0)
+        self.grid_car = np.empty(0, dtype=bool)
+        self.timing_line = np.empty(0)
+        self.timed_from = np.empty(0)
         self.lane = np.empty(0, dtype=int)
+        self.lateral = np.empty(0)
+        self.lane_from = np.empty(0)
+        self.lane_target = np.empty(0, dtype=int)
+        self.lane_ticks = np.empty(0, dtype=int)
+        self.lane_duration = np.empty(0, dtype=int)
         self.speed = np.empty(0)
         self.warnings = np.empty(0, dtype=int)
         self.laps = np.empty(0, dtype=int)
@@ -199,7 +216,7 @@ class Simulation:
 
     def _add_grid_car(self, category, slot, first_row):
         row, side = divmod(slot, 2)
-        progress = GRID_FRONT - (first_row + row) * GRID_ROW_SPACING - side * GRID_STAGGER
+        progress = -(first_row + row) * GRID_ROW_SPACING - side * GRID_STAGGER
         self._add_car(category, slot, progress, grid_lane=(-1, 1)[side])
 
     def _add_car(self, category, slot, progress, *, grid_lane=None):
@@ -224,8 +241,16 @@ class Simulation:
             lane, speed = grid_lane, GRID_SPEED
         self.progress = np.append(self.progress, progress)
         self.start = np.append(self.start, progress)
-        self.joined_at = np.append(self.joined_at, self.time)
+        self.grid_car = np.append(self.grid_car, grid_lane is not None)
+        timing_line = 0.0 if grid_lane is not None else np.ceil(progress / TRACK_LENGTH) * TRACK_LENGTH
+        self.timing_line = np.append(self.timing_line, timing_line)
+        self.timed_from = np.append(self.timed_from, self.time if progress == timing_line else np.nan)
         self.lane = np.append(self.lane, lane)
+        self.lateral = np.append(self.lateral, lane)
+        self.lane_from = np.append(self.lane_from, lane)
+        self.lane_target = np.append(self.lane_target, lane)
+        self.lane_ticks = np.append(self.lane_ticks, 0)
+        self.lane_duration = np.append(self.lane_duration, 0)
         self.speed = np.append(self.speed, speed)
         self.warnings = np.append(self.warnings, 0)
         self.laps = np.append(self.laps, 0)
@@ -238,8 +263,10 @@ class Simulation:
         if count < self.gt3:
             end = self.hypercars + count
             self.entries = self.entries[:end]
-            for field in ("progress", "start", "joined_at", "lane", "speed", "warnings",
-                          "laps", "lap_times", "last_lap", "parameters"):
+            for field in ("progress", "start", "grid_car", "timing_line", "timed_from",
+                          "lane", "lateral", "lane_from", "lane_target", "lane_ticks",
+                          "lane_duration", "speed", "warnings", "laps", "lap_times",
+                          "last_lap", "parameters"):
                 setattr(self, field, getattr(self, field)[:end])
         elif not self.steps:
             first_gt3_row = (self.hypercars + 1) // 2
@@ -261,7 +288,8 @@ class Simulation:
             while True:
                 _, lane = sector_at(progress)
                 separation = (self.progress - progress) % TRACK_LENGTH
-                if not np.any((self.lane == lane) & ((separation < 24) | (separation > TRACK_LENGTH - 24))):
+                occupied = self._lane_masks() & (1 << (lane + 2))
+                if not np.any((occupied != 0) & ((separation < 24) | (separation > TRACK_LENGTH - 24))):
                     break
                 progress += 27.0
             self._add_car("GT3", slot, progress)
@@ -273,53 +301,76 @@ class Simulation:
         rows = np.arange(len(self.lane))
         return air_scalars(nearby[rows, leader], offsets[rows, leader] == 0)
 
-    def _clear(self, car, lane, gaps, rear, front):
+    def _lane_masks(self):
+        return lane_mask(self.lane_from, self.lane_target)
+
+    def _clear(self, car, lane, gaps, masks, rear, front):
         row = gaps[car]
-        return not np.any((self.lane == lane) & ((row <= front) | (row >= TRACK_LENGTH - rear))
+        new_lanes = lane_mask(self.lateral[car], lane) & ~masks[car]
+        overlap = (masks & new_lanes) != 0
+        return not np.any(overlap & ((row <= front) | (row >= TRACK_LENGTH - rear))
                           & np.isfinite(row))
 
-    def _change_lines(self, gaps, ideal_lanes, curve, radius, grip, top, braking, approach):
-        """Reserve lanes at the current longitudinal positions before moving."""
-        same_lane = np.where(self.lane[:, None] == self.lane[None, :], gaps, inf)
+    def _begin_lane_change(self, car, lane, masks, *, traction_loss=False):
+        duration = LANE_CHANGE_TIME if abs(lane - self.lane[car]) == 1 else CROSS_TRACK_TIME
+        ticks = round((TRACTION_PUSH_TIME if traction_loss else duration) / DT)
+        self.lane_from[car] = self.lateral[car]
+        self.lane_target[car] = lane
+        self.lane_ticks[car] = self.lane_duration[car] = ticks
+        masks[car] = lane_mask(self.lateral[car], lane)
+
+    def _advance_lane_changes(self):
+        active = self.lane_ticks > 0
+        self.lane_ticks[active] -= 1
+        progress = 1 - self.lane_ticks[active] / self.lane_duration[active]
+        fraction = progress**2 * (3 - 2 * progress)
+        origin = self.lane_from[active]
+        self.lateral[active] = origin + (self.lane_target[active] - origin) * fraction
+        self.lane[active] = np.rint(self.lateral[active]).astype(int)
+        finished = active & (self.lane_ticks == 0)
+        self.lane_from[finished] = self.lane_target[finished]
+
+    def _change_lines(self, gaps, masks, released, ideal, planned, corner_cap, top, braking, approach):
+        """Reserve the source, destination and any intermediate lane."""
+        same_lane = np.where((masks[:, None] & masks[None, :]) != 0, gaps, inf)
         leaders = np.argmin(same_lane, axis=1)
         headway = same_lane[np.arange(len(self.lane)), leaders]
-        preferred = np.minimum(top, np.sqrt(grip * np.where(curve, radius, 0)))
-        preferred = np.minimum(np.where(curve, preferred, top), approach)
+        preferred = np.minimum(np.minimum(top, corner_cap), approach)
         blocked = (headway <= 32.0) & (self.speed[leaders] + 0.35 < preferred)
-        for car in np.flatnonzero(blocked | (self.lane != ideal_lanes)):
-            lane, ideal = self.lane[car], ideal_lanes[car]
+        eligible = released & (self.lane_ticks == 0)
+        for car in np.flatnonzero(eligible & (blocked | (self.lane != planned))):
+            lane, desired = self.lane[car], planned[car]
+            curve = np.isfinite(corner_cap[car])
             if abs(lane) == 2:
                 recovery = lane // 2
-                if self._clear(car, recovery, gaps, 10, 22):
-                    self.lane[car] = recovery
+                if self._clear(car, recovery, gaps, masks, 10, 22):
+                    self._begin_lane_change(car, recovery, masks)
                 continue
             if blocked[car]:
                 best_lane = lane
                 best_speed = self.speed[leaders[car]]
                 for candidate in (lane - 1, lane + 1):
-                    if abs(candidate) > 1 or not self._clear(car, candidate, gaps, 10, 22):
+                    if abs(candidate) > 1 or not self._clear(car, candidate, gaps, masks, 10, 22):
                         continue
-                    line = 1.0 if candidate == ideal else 0.76
-                    limit = sqrt(grip[car] * radius[car]) * line if curve[car] else inf
-                    if self.speed[car] - braking[car] * DT > limit:
+                    line = 1.0 if candidate == ideal[car] else 0.76
+                    limit = corner_cap[car] * line
+                    if self.speed[car] - braking[car] * DT > corner_cap[car] * 0.76:
                         continue
                     cap = min(top[car], limit, approach[car])
                     # Closing on a car just beyond the merge window still costs speed.
-                    target_gaps = np.where(self.lane == candidate, gaps[car], inf)
+                    target_gaps = np.where((masks & (1 << (candidate + 2))) != 0, gaps[car], inf)
                     ahead = int(np.argmin(target_gaps))
                     if target_gaps[ahead] <= 32:
                         cap = min(cap, self.speed[ahead])
                     if cap > best_speed + 0.35:
                         best_speed, best_lane = cap, candidate
                 if best_lane != lane:
-                    self.lane[car] = best_lane
+                    self._begin_lane_change(car, best_lane, masks)
                     continue
-            if lane != ideal:
-                direction = 1 if ideal > lane else -1
-                rear, front = (MIN_HEADWAY, MIN_HEADWAY) if curve[car] else (10, 32)
-                if all(self._clear(car, target, gaps, rear, front)
-                       for target in range(lane + direction, ideal + direction, direction)):
-                    self.lane[car] = ideal
+            if lane != desired and self.speed[car] - braking[car] * DT <= corner_cap[car] * 0.76:
+                rear, front = (MIN_HEADWAY, MIN_HEADWAY) if curve else (10, 32)
+                if self._clear(car, desired, gaps, masks, rear, front):
+                    self._begin_lane_change(car, desired, masks)
 
     def step(self, count: int = 1):
         """Advance by count fixed physics ticks and return the simulation."""
@@ -335,27 +386,32 @@ class Simulation:
         segment, ideal = sector_at(y)
         radius = RADII[segment]
         curve = np.isfinite(radius)
+        ahead_segment, ahead_lane = sector_at(y + speed * CROSS_TRACK_TIME)
+        planned = np.where(np.isfinite(RADII[ahead_segment]), ahead_lane, ideal)
+        released = ~self.grid_car | (self.progress >= GRID_LANE_HOLD)
+        masks = self._lane_masks()
         top, acceleration, braking, lateral = self.parameters.T
         tire = tire_scalar(self.laps)
         mass = mass_scalar(self.progress - self.start)
         limp = np.where(tire <= 0.05, 0.35, 1.0)
         top = top * (0.97 + 0.03 * tire) * limp
         braking = braking * tire * mass
-        _, dirty_air = self._wake(gaps)
-        grip = lateral * tire * dirty_air
-        self._change_lines(gaps, ideal, curve, radius, grip, top, braking,
-                           braking_target(y, speed, grip, braking))
         tow, dirty_air = self._wake(gaps)
         grip = lateral * tire * dirty_air
+        ideal_cap = np.where(curve, np.sqrt(grip * np.where(curve, radius, 0)), inf)
+        approach = braking_target(y, speed, grip, braking)
+        self._change_lines(gaps, masks, released, ideal, planned, ideal_cap, top, braking, approach)
         line = apex_scalar(self.lane, ideal, curve)
         effective_radius = radius * line**2
-        corner_cap = np.where(curve, np.sqrt(grip * np.where(curve, effective_radius, 0)), inf)
+        corner_cap = ideal_cap * line
         free_speed = np.where(curve, top, top * tow * line)
-        target = np.minimum(free_speed, corner_cap)
-        target = np.minimum(target, braking_target(y, speed, grip, braking))
+        target = np.minimum(np.minimum(free_speed, corner_cap), approach)
+        preparing = released & ((planned != self.lane) | (self.lane_ticks > 0))
+        target = np.where(preparing, np.minimum(target, ideal_cap * 0.76), target)
+        target = np.where(self.grid_car & (self.progress < 0), np.minimum(target, GRID_SPEED), target)
 
         rows = np.arange(len(y))
-        lane_gaps = np.where(self.lane[:, None] == self.lane[None, :], gaps, inf)
+        lane_gaps = np.where((masks[:, None] & masks[None, :]) != 0, gaps, inf)
         leader = np.argmin(lane_gaps, axis=1)
         headway = lane_gaps[rows, leader]
         # Anticipate queues. The separate hard constraint also covers sudden
@@ -378,41 +434,44 @@ class Simulation:
         for car in np.flatnonzero(lost_grip):
             outside = SEGMENTS[segment[car]].line[0]
             pushed = max(-2, min(2, self.lane[car] + outside))
-            if pushed != self.lane[car] and self._clear(car, pushed, gaps, MIN_HEADWAY, MIN_HEADWAY):
-                self.lane[car] = pushed
+            if pushed != self.lane_target[car] and self._clear(car, pushed, gaps, masks, MIN_HEADWAY, MIN_HEADWAY):
+                self._begin_lane_change(car, pushed, masks, traction_loss=True)
         speed[lost_grip] *= 0.8
         next_speed[lost_grip] *= 0.8
         self.warnings += lost_grip
         self.overshoots += int(np.count_nonzero(lost_grip))
 
         advance = 0.5 * (speed + next_speed) * DT
-        lane_gaps = np.where(self.lane[:, None] == self.lane[None, :], gaps, inf)
-        leader = np.argmin(lane_gaps, axis=1)
-        room = np.maximum(0, lane_gaps[rows, leader] - MIN_HEADWAY - 1e-9)
+        lane_gaps = np.where((masks[:, None] & masks[None, :]) != 0, gaps, inf)
+        room = np.maximum(0, lane_gaps - MIN_HEADWAY - 1e-9)
         safe = advance
         # For each directed same-lane link, a follower may use its available
         # room plus its leader's safe motion. Propagate reductions around the
         # loop until every link holds, including links across start/finish.
         for _ in range(len(y)):
-            limited = np.minimum(safe, room + safe[leader])
+            limited = np.minimum(safe, np.min(room + safe[None, :], axis=1))
             if np.array_equal(limited, safe):
                 break
             safe = limited
         self.speed = np.where(safe < advance, np.minimum(next_speed, safe / DT), next_speed)
         self.progress += safe
         self._time_laps(safe)
+        self._advance_lane_changes()
         self.steps += 1
 
     def _time_laps(self, advance):
-        # A lap is timed over one full circuit from that car's rolling start.
-        distance = self.progress - self.start
+        # Start each clock as its car reaches start/finish; count only full laps.
+        distance = self.progress - self.timing_line
+        entering = (distance >= 0) & np.isnan(self.timed_from) & (advance > 0)
+        self.timed_from[entering] = self.time + DT * (1 - distance[entering] / advance[entering])
         completed = (distance // TRACK_LENGTH).astype(int)
         crossed = completed > self.laps
         if np.any(crossed):
             time = self.time + DT * (1 - (distance[crossed] % TRACK_LENGTH) / advance[crossed])
-            self.last_lap[crossed] = time - self.joined_at[crossed] - self.lap_times[crossed]
-            self.lap_times[crossed] = time - self.joined_at[crossed]
-            self.laps = completed
+            elapsed = time - self.timed_from[crossed]
+            self.last_lap[crossed] = elapsed - self.lap_times[crossed]
+            self.lap_times[crossed] = elapsed
+            self.laps[crossed] = completed[crossed]
 
     def snapshot(self) -> dict:
         """Return metrics and fleet data with each class ordered by race progress."""
@@ -429,7 +488,7 @@ class Simulation:
                 cars.append({
                     "id": entry.id, "class": entry.category, "model": entry.model,
                     "number": entry.number, "color": entry.color, "accent": entry.accent,
-                    "rank": rank, "x": int(self.lane[i]), "y": float(y[i]),
+                    "rank": rank, "x": int(self.lane[i]), "lateral_x": float(self.lateral[i]), "y": float(y[i]),
                     "v": float(self.speed[i]), "laps": int(self.laps[i]),
                     "last_lap": float(self.last_lap[i]) if self.laps[i] else None,
                     "gap": float(self.progress[order[0]] - self.progress[i]),

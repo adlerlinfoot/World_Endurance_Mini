@@ -56,7 +56,7 @@
   .swatch.dashed { height: 0; border-top: 2px dashed var(--swatch); background: none; border-radius: 0; }
   .canvas-wrap { position: relative; background: var(--field); }
   canvas { display: block; width: 100%; }
-  #map { height: clamp(310px, 28vw, 410px); }
+  #map { height: clamp(350px, 34vw, 470px); }
   #strip { height: 113px; cursor: crosshair; }
   #chart { height: 140px; }
   #strip-mode { padding: 4px 6px; color: var(--muted); font-size: .72rem; }
@@ -250,10 +250,11 @@ const timeLabel = value => {
   return `${String(Math.floor(tenths / 600)).padStart(2, "0")}:${String(Math.floor(tenths / 10) % 60).padStart(2, "0")}.${tenths % 10}`;
 };
 
-let track, state, lastFrame, receivedAt = 0, socket, selectedCar, lastTableAt = -Infinity;
-let detailStart = 11900;
+let track, state, receivedAt = 0, socket, selectedCar, lastTableAt = -Infinity;
+let detailStart = -450;
 let leaderboardClass = "HY";
-const visuals = new Map();
+const frames = [];
+const RENDER_DELAY = 70;
 const history = [];
 const pending = new Map();
 const controls = [
@@ -283,13 +284,15 @@ function connect() {
     }
     const newRun = !state || data.generation !== state.generation || data.time < state.time;
     if (newRun) {
-      visuals.clear();
+      frames.length = 0;
       history.length = 0;
       lastTableAt = -Infinity;
     }
-    lastFrame = newRun ? data : state;
     state = data;
     receivedAt = performance.now();
+    frames.push({ at: receivedAt, cars: new Map(data.cars.map(car => [car.id, car])) });
+    // Bound the buffer even while requestAnimationFrame is paused in a hidden tab.
+    if (frames.length > 12) frames.shift();
     if (!history.length || data.time >= history.at(-1).time + 0.5) {
       history.push({ time: data.time, spread: data.gap_std, lead: data.p1_p2_gap });
       while (history.length > 1 && history[1].time < data.time - 90) history.shift();
@@ -411,59 +414,77 @@ function selectCar(id) {
   renderTable();
 }
 
-// Original schematic, with one spline section per physics segment. Each
-// section is arc-length sampled and mapped to its exact model metre interval.
-const anchors = [
-  [110, 227], [128, 127], [193, 78], [262, 98], [423, 111],
-  [461, 114], [598, 125], [638, 128], [772, 145], [779, 194],
-  [622, 291], [530, 332], [297, 319], [138, 273],
+// Closed, north-up circuit centerline. Section breakpoints are the model's
+// physical segment boundaries, and positions within each section use arc length.
+const LE_MANS_WAYPOINTS = [
+  // 0 m · Start/Finish and Main Pit Straight
+  [0.24, 0.72], [0.22, 0.56], [0.20, 0.40],
+  // 1,050 m · Dunlop Curve and Chicane
+  [0.21, 0.28], [0.25, 0.22], [0.24, 0.17], [0.28, 0.14],
+  // 1,650 m · Forest Esses and Tertre Rouge
+  [0.33, 0.16], [0.37, 0.13], [0.43, 0.13],
+  // 2,250 m · Mulsanne Straight Part 1
+  [0.54, 0.16], [0.65, 0.19],
+  // 4,150 m · First Mulsanne Chicane
+  [0.66, 0.21], [0.68, 0.20], [0.69, 0.21],
+  // 4,500 m · Mulsanne Straight Part 2
+  [0.78, 0.24], [0.86, 0.26],
+  // 6,350 m · Second Mulsanne Chicane
+  [0.87, 0.28], [0.89, 0.27], [0.90, 0.29],
+  // 6,700 m · Mulsanne Straight Part 3 and Kink
+  [0.94, 0.36], [0.95, 0.46], [0.93, 0.54],
+  // 8,350 m · Mulsanne Corner
+  [0.92, 0.59], [0.86, 0.61],
+  // 8,700 m · Straight to Indianapolis
+  [0.74, 0.67], [0.62, 0.74],
+  // 10,350 m · Indianapolis and Arnage
+  [0.56, 0.77], [0.54, 0.82], [0.48, 0.85], [0.44, 0.82],
+  // 10,950 m · Arnage to Porsche Curves
+  [0.39, 0.85], [0.34, 0.88],
+  // 12,150 m · Porsche Curves
+  [0.30, 0.86], [0.29, 0.81], [0.26, 0.79], [0.25, 0.76],
+  // 13,200 m · Ford Chicanes
+  [0.24, 0.75], [0.26, 0.74], [0.24, 0.73],
 ];
-const bends = {
-  1: [[136, 104], [155, 109], [158, 86], [174, 67]],
-  2: [[216, 82], [233, 106]],
-  4: [[435, 112], [438, 130], [453, 130]],
-  6: [[611, 126], [613, 142], [628, 143]],
-  7: [[715, 132], [751, 139]],
-  8: [[790, 151], [802, 162], [791, 181]],
-  9: [[714, 243], [656, 266]],
-  10: [[602, 315], [574, 295], [549, 296]],
-  11: [[498, 342], [401, 332]],
-  12: [[257, 315], [239, 290], [217, 297], [195, 305], [180, 278], [155, 279]],
-  13: [[127, 273], [133, 257], [114, 259], [106, 247]],
-};
+const SEGMENT_WAYPOINTS = [0, 3, 7, 10, 12, 15, 17, 20, 23, 25, 27, 31, 33, 37, 40];
+const MAP_UNITS = 600;
 const labelAnchors = [
-  [420, 61, "MULSANNE STRAIGHT"], [9, 102, "DUNLOP"],
-  [203, 48, "TERTRE ROUGE"], [403, 164, "FORZA"], [602, 177, "MICHELIN"],
-  [784, 221, "MULSANNE"], [536, 370, "INDIANAPOLIS / ARNAGE"],
-  [211, 365, "PORSCHE CURVES"], [16, 287, "FORD"], [12, 199, "PIT STRAIGHT"],
+  [0.55, 0.125, "MULSANNE STRAIGHT"], [0.07, 0.232, "DUNLOP"],
+  [0.31, 0.081, "TERTRE ROUGE"], [0.61, 0.263, "FORZA"], [0.77, 0.323, "MICHELIN"],
+  [0.73, 0.556, "MULSANNE"], [0.47, 0.908, "INDIANAPOLIS / ARNAGE"],
+  [0.06, 0.865, "PORSCHE CURVES"], [0.11, 0.755, "FORD"], [0.031, 0.476, "PIT STRAIGHT"],
 ];
 const mapSections = [];
+let centerline = [];
 let mapScale, mapX, mapY;
 
+function sampleSpline(a, b, c, d, fraction) {
+  // Centripetal knots reduce overshoot at the closely spaced chicane waypoints.
+  const interval = (p, q) => Math.sqrt(Math.hypot(q[0] - p[0], q[1] - p[1]));
+  const first = interval(a, b), second = first + interval(b, c);
+  const third = second + interval(c, d);
+  const t = first + fraction * (second - first);
+  const blend = (p, q, start, end) => {
+    const f = (t - start) / (end - start);
+    return [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+  };
+  const ab = blend(a, b, 0, first), bc = blend(b, c, first, second);
+  const cd = blend(c, d, second, third);
+  return blend(blend(ab, bc, 0, second), blend(bc, cd, first, third), first, second);
+}
+
 function buildMap() {
-  const knots = [], indices = [];
-  for (let i = 0; i < anchors.length; i++) {
-    indices.push(knots.length);
-    knots.push(anchors[i], ...(bends[i] || []));
-  }
-  indices.push(knots.length);
+  const knots = LE_MANS_WAYPOINTS.map(point => point.map(value => value * MAP_UNITS));
   const get = i => knots[wrap(i, knots.length)];
   mapSections.length = 0;
-  for (let section = 0; section < anchors.length; section++) {
-    const points = [[...get(indices[section]), 0]];
+  for (let section = 0; section < track.segments.length; section++) {
+    const start = SEGMENT_WAYPOINTS[section], end = SEGMENT_WAYPOINTS[section + 1];
+    const points = [[...get(start), 0]];
     let length = 0;
-    for (let i = indices[section]; i < indices[section + 1]; i++) {
+    for (let i = start; i < end; i++) {
       const [a, b, c, d] = [get(i - 1), get(i), get(i + 1), get(i + 2)];
-      // Limit endpoint tangents to the local chord scale around tight chicanes.
-      const chord = Math.hypot(c[0] - b[0], c[1] - b[1]);
-      const left = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      const right = Math.hypot(d[0] - c[0], d[1] - c[1]);
       for (let j = 1; j <= 32; j++) {
-        const t = j / 32, t2 = t * t, t3 = t2 * t;
-        const xy = b.map((value, k) => (2 * t3 - 3 * t2 + 1) * value
-          + (t3 - 2 * t2 + t) * (c[k] - a[k]) * chord / (left + chord)
-          + (-2 * t3 + 3 * t2) * c[k]
-          + (t3 - t2) * (d[k] - value) * chord / (right + chord));
+        const xy = sampleSpline(a, b, c, d, j / 32);
         const previous = points.at(-1);
         length += Math.hypot(xy[0] - previous[0], xy[1] - previous[1]);
         points.push([...xy, length]);
@@ -471,6 +492,7 @@ function buildMap() {
     }
     mapSections.push(points);
   }
+  centerline = mapSections.flat();
 }
 
 function pointAt(y) {
@@ -563,19 +585,18 @@ function drawMap(cars) {
   ctx.stroke();
   if (!track) return;
 
-  mapScale = Math.min((w - 24) / 860, (h - 16) / 387);
-  mapX = (w - 860 * mapScale) / 2;
-  mapY = (h - 387 * mapScale) / 2;
+  mapScale = Math.min((w - 16) / MAP_UNITS, (h - 14) / MAP_UNITS);
+  mapX = (w - MAP_UNITS * mapScale) / 2;
+  mapY = (h - MAP_UNITS * mapScale) / 2;
   ctx.save();
   ctx.translate(mapX, mapY);
   ctx.scale(mapScale, mapScale);
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   // Draw the loop as one path for uninterrupted circuit edges.
-  const loop = mapSections.flat();
-  paths(ctx, [loop]);
+  paths(ctx, [centerline]);
   ctx.closePath();
-  for (const [width, color] of [[26, "#0a1017"], [22, "#58677a"], [19, "#273442"]]) {
+  for (const [width, color] of [[17, "#0a1017"], [14, "#58677a"], [11.5, "#273442"]]) {
     ctx.lineWidth = width;
     ctx.strokeStyle = color;
     ctx.stroke();
@@ -584,10 +605,10 @@ function drawMap(cars) {
     if (segment.kind !== "CORNER") continue;
     paths(ctx, [mapSections[i]]);
     ctx.lineCap = "butt";
-    ctx.lineWidth = 19;
+    ctx.lineWidth = 11.5;
     ctx.strokeStyle = segment.start === 12150 ? "#884333" : "#694a36";
     ctx.stroke();
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.6;
     ctx.strokeStyle = trackColor(segment);
     ctx.stroke();
   }
@@ -598,7 +619,7 @@ function drawMap(cars) {
   for (let row = 0; row < 6; row++) {
     for (let col = 0; col < 2; col++) {
       ctx.fillStyle = (col + row) % 2 ? "#f1f5f8" : "#111923";
-      ctx.fillRect(col * 3 - 3, row * 3 - 9, 3, 3);
+      ctx.fillRect(col * 2 - 2, row * 2 - 6, 2, 2);
     }
   }
   ctx.restore();
@@ -607,15 +628,15 @@ function drawMap(cars) {
   for (const [x, y, text] of labelAnchors) {
     if (w < 470 && ["FORZA", "MICHELIN", "FORD", "PIT STRAIGHT"].includes(text)) continue;
     ctx.fillStyle = text === "PORSCHE CURVES" ? colors.orange : "#aab9ca";
-    ctx.fillText(text, x, y);
+    ctx.fillText(text, x * MAP_UNITS, y * MAP_UNITS);
   }
   mapHits.length = 0;
   // Use compact sprites on the grid so each car in the double-file rows is visible.
-  const spriteSize = Math.min(Math.max(1, 0.58 / mapScale), 0.29 + (state?.time ?? 0) * 0.5);
+  const spriteSize = Math.min(Math.max(0.78, 0.46 / mapScale), 0.25 + (state?.time ?? 0) * 0.35);
   for (const car of cars) {
     const [centerX, centerY, angle] = pointAt(car.visualY);
-    const x = centerX - Math.sin(angle) * car.visualX * 5.8;
-    const y = centerY + Math.cos(angle) * car.visualX * 5.8;
+    const x = centerX - Math.sin(angle) * car.visualX * 3.2;
+    const y = centerY + Math.cos(angle) * car.visualX * 3.2;
     sprite(ctx, car, x, y, angle, spriteSize);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
   }
@@ -646,13 +667,15 @@ function drawStrip(cars) {
   ctx.beginPath();
   ctx.rect(left, top, right - left, bottom - top);
   ctx.clip();
-  for (const segment of track.segments) {
-    if (segment.kind !== "CORNER") continue;
-    ctx.globalAlpha = 0.19;
-    ctx.fillStyle = trackColor(segment);
-    ctx.fillRect(px(segment.start), top, (segment.end - segment.start) * scale, bottom - top);
-    ctx.globalAlpha = 0.85;
-    ctx.fillRect(px(segment.start), top, (segment.end - segment.start) * scale, 2);
+  for (const offset of [-track.length, 0, track.length]) {
+    for (const segment of track.segments) {
+      if (segment.kind !== "CORNER" || segment.start + offset >= end || segment.end + offset <= start) continue;
+      ctx.globalAlpha = 0.19;
+      ctx.fillStyle = trackColor(segment);
+      ctx.fillRect(px(segment.start + offset), top, (segment.end - segment.start) * scale, bottom - top);
+      ctx.globalAlpha = 0.85;
+      ctx.fillRect(px(segment.start + offset), top, (segment.end - segment.start) * scale, 2);
+    }
   }
   ctx.globalAlpha = 1;
   const step = detailed ? 100 : 2000;
@@ -662,17 +685,17 @@ function drawStrip(cars) {
   }
   stripHits.length = 0;
   for (const car of cars) {
-    // True lane and distance on the diagnostic. Wakes may straddle start/finish.
-    const py = top + (car.x + 2.5) * laneH;
-    for (const y of [car.y, car.y + track.length, car.y - track.length]) {
+    // Wakes may straddle start/finish.
+    const py = top + (car.visualX + 2.5) * laneH;
+    for (const y of [car.visualY, car.visualY + track.length, car.visualY - track.length]) {
       if (y + track.car_length / 2 < start || y - track.wake > end) continue;
       polygon(ctx, [[px(y), py], [px(y - track.wake), py - 10], [px(y - track.wake), py + 10]], "#72d6f74d");
     }
   }
   for (const car of cars) {
-    const y = car.y;
+    const y = detailed ? start + wrap(car.visualY - start, track.length) : car.visualY;
     if (y < start || y > end) continue;
-    const x = px(y), py = top + (car.x + 2.5) * laneH;
+    const x = px(y), py = top + (car.visualX + 2.5) * laneH;
     const carWidth = Math.max(1.7, track.car_length * scale);
     if (selectedCar === car.id) {
       ctx.strokeStyle = "#fff";
@@ -686,13 +709,15 @@ function drawStrip(cars) {
   const tick = detailed ? (w < 530 ? 200 : 100) : (w < 530 ? 4000 : 2000);
   ctx.textAlign = "center";
   ctx.fillStyle = colors.muted;
-  const label = y => detailed ? formatNumber.format(y) : `${(y / 1000).toFixed(y === end ? 3 : 0)} km`;
+  const label = y => detailed ? formatNumber.format(wrap(y, track.length)) : `${(y / 1000).toFixed(y === end ? 3 : 0)} km`;
   for (let y = Math.ceil(start / tick) * tick; y < end; y += tick) {
     if (px(y) < right - 53) ctx.fillText(label(y), px(y), h - 15);
   }
   ctx.textAlign = "right";
   ctx.fillText(label(end), right, h - 15);
-  $("view-label").textContent = `${formatNumber.format(start)}–${formatNumber.format(end)} m`;
+  const rangeStart = detailed ? wrap(start, track.length) : start;
+  const rangeEnd = detailed ? wrap(end, track.length) : end;
+  $("view-label").textContent = `${formatNumber.format(rangeStart)}–${formatNumber.format(rangeEnd)} m`;
 }
 
 function drawChart() {
@@ -749,7 +774,7 @@ function drawChart() {
 }
 
 function zoom(center) {
-  detailStart = clamp(Math.round(center - 300), 0, track.length - 600);
+  detailStart = wrap(Math.round(center - 300), track.length);
   $("strip-mode").value = "detail";
 }
 $("strip").onclick = event => {
@@ -781,7 +806,7 @@ for (const [id, hits] of [["map", mapHits], ["strip", stripHits]]) {
       tip.textContent = `#${car.number} ${car.model}\n${(car.v * 3.6).toFixed(0)} km/h · Lane ${car.x} · ${car.y.toFixed(1)} m\nOvershoots ${car.track_limits_warnings}`;
     } else if (id === "strip" && stripGeometry && x >= stripGeometry.left && x <= stripGeometry.right) {
       const { left, right, start, span } = stripGeometry;
-      const distance = start + (x - left) / (right - left) * span;
+      const distance = wrap(start + (x - left) / (right - left) * span, track.length);
       const segment = track.segments.find(s => distance < s.end) ?? track.segments.at(-1);
       tip.textContent = `${segment.name}\n${distance.toFixed(1)} m`;
     } else {
@@ -799,24 +824,27 @@ $("map").onclick = event => {
   if (car) selectCar(car.id);
 };
 
+function interpolatedCars(now) {
+  if (!state || !track || !frames.length) return [];
+  const target = now - RENDER_DELAY;
+  while (frames.length > 2 && frames[1].at <= target) frames.shift();
+  const from = frames[0], to = frames[1] ?? from;
+  const blend = from === to ? 1 : clamp((target - from.at) / (to.at - from.at), 0, 1);
+  return Array.from(to.cars.values(), car => {
+    const old = from.cars.get(car.id) ?? car;
+    const offset = wrap(car.y - old.y, track.length);
+    const startLane = old.lateral_x ?? old.x;
+    const endLane = car.lateral_x ?? car.x;
+    return {
+      ...car,
+      visualY: offset > track.length / 2 ? car.y : wrap(old.y + offset * blend, track.length),
+      visualX: startLane + (endLane - startLane) * blend,
+    };
+  });
+}
+
 function render(now) {
-  const cars = [];
-  if (state && track) {
-    const previous = new Map(lastFrame.cars.map(car => [car.id, car]));
-    const blend = clamp((now - receivedAt) * 0.03, 0, 1);
-    for (const car of state.cars) {
-      const old = previous.get(car.id) ?? car;
-      const offset = old.y === car.y ? 0 : wrap(car.y - old.y, track.length);
-      const visualY = offset > 45 ? car.y : wrap(old.y + offset * blend, track.length);
-      const lane = visuals.get(car.id) ?? car.x;
-      const visualX = lane + 0.25 * (car.x - lane);
-      visuals.set(car.id, visualX);
-      cars.push({ ...car, visualY, visualX });
-    }
-    for (const id of visuals.keys()) {
-      if (!state.cars.some(car => car.id === id)) visuals.delete(id);
-    }
-  }
+  const cars = interpolatedCars(now);
   drawMap(cars);
   drawStrip(cars);
   drawChart();
