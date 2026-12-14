@@ -58,7 +58,7 @@
   .map-credit { position: absolute; right: 9px; bottom: 6px; font-size: .65rem; color: var(--muted); }
   canvas { display: block; width: 100%; }
   #map { height: clamp(350px, 34vw, 470px); }
-  #strip { height: 113px; cursor: crosshair; }
+  #strip { height: 158px; cursor: crosshair; }
   #chart { height: 140px; }
   #strip-mode { padding: 4px 6px; color: var(--muted); font-size: .72rem; }
   #view-label { color: var(--muted); font-size: .68rem; }
@@ -162,13 +162,14 @@
           </div>
         </div>
         <div class="canvas-wrap">
-          <canvas id="strip" tabindex="0" aria-label="Five physical lanes. Click to zoom or use the arrow keys to pan the detail view."></canvas>
+          <canvas id="strip" tabindex="0" aria-label="Nine physical lanes. Click to zoom or use the arrow keys to pan the detail view."></canvas>
           <div class="tooltip" id="strip-tip"></div>
         </div>
         <div class="legend strip-key">
           <span><i class="swatch" style="--swatch:var(--lime)"></i>Hypercar</span>
           <span><i class="swatch" style="--swatch:var(--orange)"></i>LMGT3</span>
           <span><i class="swatch" style="--swatch:var(--blue)"></i>Wake · 45 m behind</span>
+          <span><i class="swatch" style="--swatch:#e8f1fa"></i>Hovered or selected car · body and clearance</span>
         </div>
       </section>
       <section class="panel" aria-labelledby="chart-heading">
@@ -252,7 +253,7 @@ const timeLabel = value => {
   return `${String(Math.floor(tenths / 600)).padStart(2, "0")}:${String(Math.floor(tenths / 10) % 60).padStart(2, "0")}.${tenths % 10}`;
 };
 
-let track, state, receivedAt = 0, socket, selectedCar, lastTableAt = -Infinity;
+let track, state, receivedAt = 0, socket, selectedCar, hoveredCar, lastTableAt = -Infinity;
 let detailStart = -450;
 let leaderboardClass = "HY";
 const frames = [];
@@ -557,16 +558,11 @@ function polygon(ctx, points, color) {
   ctx.fill();
 }
 
-function sprite(ctx, car, x, y, angle, size) {
+function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(angle);
-  ctx.scale(size, size);
-  if (selectedCar === car.id) {
-    ctx.strokeStyle = colors.lime;
-    ctx.lineWidth = 0.95;
-    ctx.strokeRect(-8, -5.4, 16, 10.8);
-  }
+  ctx.scale(lengthScale, widthScale);
   ctx.fillStyle = "#090c10";
   ctx.fillRect(-5.4, -3.7, 10.4, 7.4);
   if (car.class === "HY") {
@@ -585,6 +581,53 @@ function sprite(ctx, car, x, y, angle, size) {
     ctx.fillRect(4.4, 1.6, 1.2, 0.8);
   }
   ctx.restore();
+}
+
+function carFootprint(car) {
+  const halfLength = track.car_length / 2;
+  const halfWidth = track.car_width / (2 * track.lane_width);
+  return {
+    rear: car.visualY - halfLength, front: car.visualY + halfLength,
+    left: car.visualX - halfWidth, right: car.visualX + halfWidth,
+  };
+}
+
+function clearanceBox(car) {
+  let first = track.lane_min, last = track.lane_max;
+  while ((car.reserved_lanes & (1 << (first - track.lane_min))) === 0 && first < car.x) first++;
+  while ((car.reserved_lanes & (1 << (last - track.lane_min))) === 0 && last > car.x) last--;
+  return {
+    rear: car.visualY - track.headway / 2, front: car.visualY + track.headway / 2,
+    left: first - 0.5, right: last + 0.5,
+  };
+}
+
+function drawBox(ctx, box, project, fill, stroke) {
+  const corners = [
+    project(box.rear, box.left), project(box.front, box.left),
+    project(box.front, box.right), project(box.rear, box.right),
+  ];
+  polygon(ctx, corners, fill);
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  }
+}
+
+function drawClearance(ctx, car, project, lineWidth) {
+  ctx.lineWidth = lineWidth;
+  drawBox(ctx, clearanceBox(car), project, "#72d6f72e", colors.blue);
+  drawBox(ctx, carFootprint(car), project, "#ffffff17", "#e8f1fa");
+}
+
+const focused = car => car.id === selectedCar || car.id === hoveredCar;
+const ASPHALT_WIDTH = 11.5;
+
+function mapPosition(distance, lane) {
+  const [x, y, heading] = pointAt(wrap(distance, track.length));
+  const laneSpacing = ASPHALT_WIDTH / (2 * track.on_track_limit + 1);
+  const offset = lane * laneSpacing;
+  return [x - Math.sin(heading) * offset, y + Math.cos(heading) * offset, heading];
 }
 
 function drawMap(cars) {
@@ -613,7 +656,7 @@ function drawMap(cars) {
   // Draw the loop as one path for uninterrupted circuit edges.
   paths(ctx, [centerline]);
   ctx.closePath();
-  for (const [width, color] of [[17, "#0a1017"], [14, "#58677a"], [11.5, "#273442"]]) {
+  for (const [width, color] of [[17, "#0a1017"], [14, "#58677a"], [ASPHALT_WIDTH, "#273442"]]) {
     ctx.lineWidth = width;
     ctx.strokeStyle = color;
     ctx.stroke();
@@ -622,7 +665,7 @@ function drawMap(cars) {
     if (segment.kind !== "CORNER") continue;
     paths(ctx, [mapSections[i]]);
     ctx.lineCap = "butt";
-    ctx.lineWidth = 11.5;
+    ctx.lineWidth = ASPHALT_WIDTH;
     ctx.strokeStyle = segment.start === 12150 ? "#884333" : "#694a36";
     ctx.stroke();
     ctx.lineWidth = 1.6;
@@ -649,13 +692,18 @@ function drawMap(cars) {
   }
   mapHits.length = 0;
   // Use compact sprites on the grid so each car in the double-file rows is visible.
-  const spriteSize = Math.min(Math.max(0.78, 0.46 / mapScale), 0.25 + (state?.time ?? 0) * 0.35);
+  const spriteSize = track.car_scale * Math.min(
+    Math.max(0.78, 0.46 / mapScale), 0.25 + (state?.time ?? 0) * 0.35,
+  );
+  const laneSpacing = ASPHALT_WIDTH / (2 * track.on_track_limit + 1);
+  const spriteWidth = Math.min(spriteSize, laneSpacing * track.car_width / (track.lane_width * 7.4));
   for (const car of cars) {
-    const [centerX, centerY, angle] = pointAt(car.visualY);
-    const x = centerX - Math.sin(angle) * car.visualX * 3.2;
-    const y = centerY + Math.cos(angle) * car.visualX * 3.2;
-    sprite(ctx, car, x, y, angle, spriteSize);
+    const [x, y, angle] = mapPosition(car.visualY, car.visualX);
+    sprite(ctx, car, x, y, angle, spriteSize, spriteWidth);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
+  }
+  for (const car of cars.filter(focused)) {
+    drawClearance(ctx, car, (distance, lane) => mapPosition(distance, lane).slice(0, 2), 0.7);
   }
   ctx.restore();
 }
@@ -665,20 +713,25 @@ function drawStrip(cars) {
   if (!track) return;
   const detailed = $("strip-mode").value === "detail";
   const start = detailed ? detailStart : 0, span = detailed ? 600 : track.length;
-  const end = start + span, left = 62, right = w - 13, top = 8, laneH = 15;
-  const bottom = top + laneH * 5;
+  const end = start + span, left = 62, right = w - 13, top = 8;
+  const laneCount = track.lane_max - track.lane_min + 1;
+  const laneH = Math.floor((h - 25 - top) / laneCount);
+  const bottom = top + laneH * laneCount;
   const scale = (right - left) / span;
   const px = distance => left + (distance - start) * scale;
+  const py = lane => top + (lane - track.lane_min + 0.5) * laneH;
   stripGeometry = { left, right, start, span };
   ctx.font = mono(10);
   ctx.textBaseline = "middle";
   ctx.textAlign = "right";
-  for (const [row, name] of ["−2 off", "−1", "0", "+1", "+2 off"].entries()) {
-    const y = top + laneH * row;
-    ctx.fillStyle = row === 0 || row === 4 ? "#171d26" : "#212c39";
+  for (let lane = track.lane_min; lane <= track.lane_max; lane++) {
+    const y = py(lane) - laneH / 2;
+    const offTrack = Math.abs(lane) > track.on_track_limit;
+    const name = lane > 0 ? `+${lane}` : String(lane).replace("-", "−");
+    ctx.fillStyle = offTrack ? "#171d26" : "#212c39";
     ctx.fillRect(left, y, right - left, laneH - 1);
     ctx.fillStyle = colors.muted;
-    ctx.fillText(name, left - 8, y + laneH / 2);
+    ctx.fillText(offTrack ? `${name} off` : name, left - 8, py(lane));
   }
   ctx.save();
   ctx.beginPath();
@@ -703,24 +756,32 @@ function drawStrip(cars) {
   stripHits.length = 0;
   for (const car of cars) {
     // Wakes may straddle start/finish.
-    const py = top + (car.visualX + 2.5) * laneH;
+    const yCenter = py(car.visualX);
+    const wakeSpread = (track.wake_lane_range + 0.5) * laneH;
     for (const y of [car.visualY, car.visualY + track.length, car.visualY - track.length]) {
       if (y + track.car_length / 2 < start || y - track.wake > end) continue;
-      polygon(ctx, [[px(y), py], [px(y - track.wake), py - 10], [px(y - track.wake), py + 10]], "#72d6f74d");
+      polygon(ctx, [[px(y), yCenter], [px(y - track.wake), yCenter - wakeSpread],
+        [px(y - track.wake), yCenter + wakeSpread]], focused(car) ? "#72d6f760" : "#72d6f71c");
     }
   }
   for (const car of cars) {
     const y = detailed ? start + wrap(car.visualY - start, track.length) : car.visualY;
-    if (y < start || y > end) continue;
-    const x = px(y), py = top + (car.visualX + 2.5) * laneH;
-    const carWidth = Math.max(1.7, track.car_length * scale);
-    if (selectedCar === car.id) {
-      ctx.strokeStyle = "#fff";
-      ctx.strokeRect(x - carWidth / 2 - 2, py - 5, carWidth + 4, 10);
+    const footprint = carFootprint(car);
+    const halfLength = track.car_length / 2;
+    const x = px(y), yCenter = py(car.visualX);
+    for (const lapOffset of [y - car.visualY - track.length, y - car.visualY, y - car.visualY + track.length]) {
+      const center = car.visualY + lapOffset;
+      if (center + track.headway / 2 < start || center - track.headway / 2 > end) continue;
+      const project = (distance, lane) => [px(distance + lapOffset), py(lane)];
+      drawBox(ctx, footprint, project, classColor(car));
+      // A narrow position tick keeps subpixel cars visible at full-lap scale.
+      if (halfLength * 2 * scale < 1) {
+        ctx.fillStyle = classColor(car);
+        ctx.fillRect(px(center) - 0.5, yCenter - 2, 1, 4);
+      }
+      if (focused(car)) drawClearance(ctx, car, project, 1);
     }
-    ctx.fillStyle = classColor(car);
-    ctx.fillRect(x - carWidth / 2, py - 3, carWidth, 6);
-    stripHits.push({ x, y: py, car });
+    if (y >= start && y <= end) stripHits.push({ x, y: yCenter, car });
   }
   ctx.restore();
   const tick = detailed ? (w < 530 ? 200 : 100) : (w < 530 ? 4000 : 2000);
@@ -819,6 +880,7 @@ for (const [id, hits] of [["map", mapHits], ["strip", stripHits]]) {
   canvas.onpointermove = event => {
     const x = event.offsetX, y = event.offsetY;
     const car = nearest(hits, x, y, 12);
+    hoveredCar = car?.id;
     if (car) {
       tip.textContent = `#${car.number} ${car.model}\n${(car.v * 3.6).toFixed(0)} km/h · Lane ${car.x} · ${car.y.toFixed(1)} m\nOvershoots ${car.track_limits_warnings}`;
     } else if (id === "strip" && stripGeometry && x >= stripGeometry.left && x <= stripGeometry.right) {
@@ -834,7 +896,10 @@ for (const [id, hits] of [["map", mapHits], ["strip", stripHits]]) {
     tip.style.left = `${clamp(x + 12, 0, canvas.clientWidth - tip.offsetWidth - 5)}px`;
     tip.style.top = `${Math.max(4, y - tip.offsetHeight - 7)}px`;
   };
-  canvas.onpointerleave = () => { tip.style.display = "none"; };
+  canvas.onpointerleave = () => {
+    hoveredCar = null;
+    tip.style.display = "none";
+  };
 }
 $("map").onclick = event => {
   const car = nearest(mapHits, event.offsetX, event.offsetY, 12);
@@ -854,6 +919,7 @@ function interpolatedCars(now) {
     const endLane = car.lateral_x ?? car.x;
     return {
       ...car,
+      reserved_lanes: blend < 1 ? old.reserved_lanes : car.reserved_lanes,
       visualY: offset > track.length / 2 ? car.y : wrap(old.y + offset * blend, track.length),
       visualX: startLane + (endLane - startLane) * blend,
     };

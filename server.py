@@ -10,7 +10,10 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from sim_core import CAR_LENGTH, DT, MIN_HEADWAY, SEGMENTS, TRACK_LENGTH, WAKE_LENGTH, Simulation
+from sim_core import (
+    CAR_LENGTH, CAR_SCALE, CAR_WIDTH, DT, LANE_LIMIT, LANE_WIDTH, MIN_HEADWAY,
+    ON_TRACK_LIMIT, SEGMENTS, TRACK_LENGTH, WAKE_LANE_RANGE, WAKE_LENGTH, Simulation,
+)
 
 FRAME_INTERVAL = 1 / 30
 INDEX = Path(__file__).resolve().parent / "static" / "index.html"
@@ -41,8 +44,15 @@ TRACK = {
     "type": "track",
     "length": TRACK_LENGTH,
     "car_length": CAR_LENGTH,
+    "car_width": CAR_WIDTH,
+    "car_scale": CAR_SCALE,
     "headway": MIN_HEADWAY,
+    "lane_min": -LANE_LIMIT,
+    "lane_max": LANE_LIMIT,
+    "on_track_limit": ON_TRACK_LIMIT,
+    "lane_width": LANE_WIDTH,
     "wake": WAKE_LENGTH,
+    "wake_lane_range": WAKE_LANE_RANGE,
     "segments": [
         {"name": s.name, "start": s.start, "end": s.end, "kind": s.kind,
          "radius": s.radius if s.kind == "CORNER" else None, "line": s.line}

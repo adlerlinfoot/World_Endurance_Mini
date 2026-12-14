@@ -31,7 +31,9 @@ for gt3 in (0, 20):
     print(gt3, snapshot["gap_std"], snapshot["p1_p2_gap"], snapshot["avg_hy_lap"])
 ```
 
-Physics advances in fixed 0.05 s ticks independently of the 30 Hz WebSocket stream. An adjacent lane change takes 0.95 simulated seconds, and a two-lane crossing takes 1.45 seconds. The car reserves the lanes it crosses and keeps the 7 m minimum headway in each of them, including across start/finish. Traction loss immediately scrubs speed and counts an overshoot. The outward move takes 0.50 seconds and also requires enough space.
+Physics advances in fixed 0.05 s ticks independently of the 30 Hz WebSocket stream. Hypercars use 4.2 m/s² base acceleration and 12.0 m/s² base braking. LMGT3s use 3.0 m/s² and 8.25 m/s². At high speeds the braking horizon extends to the car's stopping distance when that exceeds 260 m.
+
+The strip shows seven racing lanes and two runoff lanes. An adjacent lane change takes 0.70 simulated seconds, and a four-lane crossing takes 1.45 seconds. Each car has a 3.6 × 1.5 m footprint and maintains 7 m of headway in every lane it reserves, including across start/finish. Hover over or select a car to see its footprint and reserved clearance in both views. Traction loss immediately scrubs speed and counts an overshoot. The outward move takes 0.50 seconds and also requires enough space.
 
 Run the headless regression suite with `python -m unittest -v`.
 
