@@ -471,21 +471,31 @@ const LE_MANS_WAYPOINTS = [
 ];
 const SEGMENT_WAYPOINTS = [0, 1, 22, 27, 32, 38, 39, 46, 49, 53, 61, 66, 71, 93, 102];
 const MAP_UNITS = 600;
+const MAP_ROTATION = 285 * Math.PI / 180;
+
+function rotateMapPoint(x, y, angle) {
+  const dx = x - 0.5, dy = y - 0.5;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  return [0.5 + dx * cos - dy * sin, 0.5 + dx * sin + dy * cos];
+}
+
+// Label anchors use the 270° landscape view. Rotate their positions and
+// keep the label text upright.
 const labelAnchors = [
   [0.275, 0.376, "MULSANNE STRAIGHT", "center"],
   [0.145, 0.722, "DUNLOP", "center"], [0.055, 0.458, "TERTRE ROUGE"],
-  [0.382, 0.348, "FORZA / DAYTONA", "center"], [0.665, 0.261, "MICHELIN", "center"],
+  [0.405, 0.444, "FORZA / DAYTONA", "center"], [0.665, 0.261, "MICHELIN", "center"],
   [0.928, 0.238, "MULSANNE", "right"], [0.865, 0.585, "INDIANAPOLIS", "center"],
   [0.790, 0.651, "ARNAGE", "center"], [0.525, 0.731, "PORSCHE CURVES", "center"],
   [0.343, 0.747, "FORD", "center"], [0.272, 0.758, "START / FINISH", "right"],
-];
+].map(([x, y, ...label]) => [...rotateMapPoint(x, y, MAP_ROTATION - 3 * Math.PI / 2), ...label]);
 const mapSections = [];
 let centerline = [];
 let mapScale, mapX, mapY;
 
 function buildMap() {
-  // A 270° clockwise rotation about the center in canvas coordinates.
-  const knots = LE_MANS_WAYPOINTS.map(([x, y]) => [y * MAP_UNITS, (1 - x) * MAP_UNITS]);
+  const knots = LE_MANS_WAYPOINTS.map(([x, y]) =>
+    rotateMapPoint(x, y, MAP_ROTATION).map(value => value * MAP_UNITS));
   const get = i => knots[wrap(i, knots.length)];
   mapSections.length = 0;
   for (let section = 0; section < track.segments.length; section++) {
