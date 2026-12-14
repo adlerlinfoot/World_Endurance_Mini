@@ -1,0 +1,5 @@
+yt-dlp[default]>=2025.12.08
+librosa>=0.11,<1
+soundfile>=0.13,<1
+numpy>=2,<3
+scipy>=1.13,<2

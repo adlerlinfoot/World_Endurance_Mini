@@ -1,3 +1,7 @@
 .venv/
 __pycache__/
 *.py[cod]
+
+# Local harvested recordings
+static/audio/*.wav
+static/audio/*.tmp

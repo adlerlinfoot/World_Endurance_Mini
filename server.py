@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from sim_core import (
@@ -186,6 +187,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="World Endurance Mini", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=INDEX.parent), name="static")
 
 
 @app.get("/", include_in_schema=False)

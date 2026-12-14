@@ -72,3 +72,18 @@ The solo runs isolate clean air. In a full Hypercar grid, launch traffic spreads
 The 2D map follows the geographic centerline from [OpenStreetMap relation 2126739](https://www.openstreetmap.org/relation/2126739), version 32, with the 285° display rotation. The spline uses a single arc-length scale over the 13,626 m lap. Braking sectors and racing-line apexes follow the mapped bends, with separate Indianapolis and Arnage entries. The map interpolates between distinct 50 ms simulation ticks so duplicate WebSocket snapshots do not interrupt the motion. Map data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright). Both views use the same map-scale conversion for lateral offsets, with small-screen limits for readability. The 1D diagnostic retains the simulation's lateral coordinates and collision dimensions. The pit road and stalls are on the inside of the circuit, at positive lateral offsets. The 2D pit road branches into the infield before the Ford bends. It shows three bands through the service area, with one fast lane and two bands for pit work and stopping. The entry and exit taper to the fast lane. The painted pit exit ends at the inside edge. Cars hold the inside lane for 60 m beyond pit exit before resuming normal steering. The leader camera pans with P1 and draws every car at the same scale. Red-and-white curbs follow mapped bends and are drawn beneath the asphalt edge. Each sprite's heading combines the map tangent with the car's physical lateral and forward velocities. Active slipstream and hard braking show up as translucent ribbons and red brake lights.
 
 The car sprites simplify livery colours from multiple WEC seasons. [Iron Lynx Le Mans livery](https://www.ironlynx.com/news/iron-lynx-highlights-day-and-night-for-special-le-mans-24-hours/) · [2025 Le Mans spotter guide](https://storage.googleapis.com/ecm-prod/assets/1/course/4933/2025-24h-le-mans-spotter-guide_a53c19.pdf) · [2025 Imola spotter guide](https://storage.googleapis.com/ecm-prod/assets/1/course/4930/2025-fia-wec-6-hours-of-imola-spotter-guide-v2_3857e5.pdf) · [2026 WEC spotter guide](https://www.fiawec.com/en/race/document/download/2328)
+
+
+## Race audio
+
+Click **Sound ON** in the dashboard to unlock Web Audio. It follows P1 overall by default. The onboard selector can lock to another active car. The display shows the listening car, gear, RPM, and the number of nearby exterior voices. Up to four exterior cars fade in and out within 140 m. Procedural engines and effects play when sample files are missing or fail to decode.
+
+Install the optional harvesting dependencies with `python -m pip install -r requirements-audio.txt`. Install FFmpeg and put it on PATH or supply its location with `--ffmpeg`. For YouTube, install a JavaScript runtime supported by yt-dlp, such as Node or Deno. The harvester enables Node when found on PATH.
+
+```powershell
+python harvest_wec_audio.py
+python harvest_wec_audio.py --profile toyota_v6 --search-only --no-browser-cookies
+python harvest_wec_audio.py --source "toyota_v6=C:/recordings/gr010-onboard.wav"
+```
+
+A run searches three results per profile, rejects unsuitable titles and durations, scores short windows by their pitch contour and loudness envelope, and writes WAV clips and a manifest under `static/audio/`. The Chrome authentication retry is only used after an authentication error. Use `--no-browser-cookies` to keep the run anonymous. Use recordings you have permission to download and reuse. The selected windows are acoustic candidates and can contain other sounds, so audition them before distribution. WAV files stay local by default.

@@ -412,6 +412,7 @@ class Simulation:
         self.target_x = np.empty(0)
         self.vx = np.empty(0)
         self.decel = np.empty(0)
+        self.throttle = np.empty(0)
         self.sigma_air = np.empty(0)
         self.pass_leader = np.empty(0, dtype=int)
         self.pushing = np.empty(0, dtype=bool)
@@ -514,6 +515,7 @@ class Simulation:
         self.target_x = np.append(self.target_x, x)
         self.vx = np.append(self.vx, 0.0)
         self.decel = np.append(self.decel, 0.0)
+        self.throttle = np.append(self.throttle, 0.0)
         self.sigma_air = np.append(self.sigma_air, 1.0)
         self.pass_leader = np.append(self.pass_leader, -1)
         self.pushing = np.append(self.pushing, False)
@@ -546,7 +548,7 @@ class Simulation:
             end = self.hypercars + count
             self.entries = self.entries[:end]
             for field in ("progress", "grid_car", "timing_line", "timed_from",
-                          "x", "target_x", "vx", "decel", "sigma_air", "pass_leader", "pushing", "speed",
+                          "x", "target_x", "vx", "decel", "throttle", "sigma_air", "pass_leader", "pushing", "speed",
                           "integrated_speed", "speed_override", "warnings", "laps",
                           "lap_times", "last_lap", "parameters", "pace", "driver_style", "fuel_frac",
                           "fuel_per_m", "tire_wear", "tire_temp", "traffic_mem", "pit_armed",
@@ -1108,6 +1110,8 @@ class Simulation:
         reset_power = np.where(self.problem == Problem.HYBRID_RESET, 0.75, 1.0)
         power = (acceleration * mass * launch * PACE_POWER[self.pace_mode] * reset_power
                  * np.maximum(0, 1 - (speed / free_speed)**2))
+        self.throttle = np.clip((target - speed) / np.maximum(power * DT, 0.10), 0, 1)
+        self.throttle[self.retired | spinning] = 0.0
         change = np.clip(target - speed, -braking * DT, power * DT)
         next_speed = np.minimum(speed + change, speed_limit)
         next_speed[spinning] = np.minimum(12.0, speed_limit[spinning])
@@ -1204,7 +1208,7 @@ class Simulation:
                     "number": entry.number, "color": entry.color, "accent": entry.accent,
                     "rank": rank, "x": float(self.x[i]), "target_x": float(self.target_x[i]), "y": float(y[i]),
                     "vx": float(self.vx[i]), "decel": float(self.decel[i]), "sigma_air": float(self.sigma_air[i]),
-                    "v": float(self.speed[i]), "laps": int(self.laps[i]),
+                    "v": float(self.speed[i]), "throttle": float(self.throttle[i]), "laps": int(self.laps[i]),
                     "last_lap": float(self.last_lap[i]) if self.laps[i] else None,
                     "gap": max(0.0, float(self.progress[class_order[0]] - self.progress[i])),
                     "tire": float(tire[i]), "track_limits_warnings": int(self.warnings[i]),
