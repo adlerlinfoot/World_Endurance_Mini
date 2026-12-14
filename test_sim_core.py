@@ -542,6 +542,21 @@ class RaceIncidentTests(unittest.TestCase):
                 np.testing.assert_allclose(sim.aero, 0.96)
                 self.assertGreater(sim.impact_until[0], sim.time)
 
+    def test_larger_hitbox_catches_close_contact_across_start_finish(self):
+        for gap, lateral, expected in ((6.2, 0.78, True), (6.2, 1.17, False), (7.6, 0.78, False)):
+            with self.subTest(gap=gap, lateral=lateral):
+                sim = Simulation(2, 0, crashes_enabled=True)
+                sim.progress[:] = [TRACK_LENGTH - 3, TRACK_LENGTH - 3 + gap]
+                sim.x[:] = [-0.5, -0.5 + lateral]
+                sim.speed[:] = sim.integrated_speed[:] = 40
+                sim.impact_rng = self.FixedRandom(0.2)
+                sim.step()
+                self.assertEqual([event["kind"] for event in sim.incidents], ["rub"] if expected else [])
+
+    def test_swept_hitbox_checks_both_axes_at_the_same_time(self):
+        self.assertTrue(Simulation._contact(6.7, 0.90, -0.6, -0.14))
+        self.assertFalse(Simulation._contact(6.7, 0.80, -0.6, 0.20))
+
     def test_higher_impact_outcomes_spin_pileup_and_retirement(self):
         for roll, kind, fcy in ((0.0, "spin", 0), (0.55, "pileup", 25), (0.99, "fireball", 35)):
             with self.subTest(kind=kind):

@@ -11,7 +11,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from sim_core import (
-    AMBIENT_TEMP, MAX_BALLAST_KG, CAR_LENGTH, CAR_SCALE, CAR_WIDTH, DT, LANE_LIMIT, LANE_WIDTH, MIN_HEADWAY,
+    AMBIENT_TEMP, CAR_LENGTH, CAR_SCALE, CAR_WIDTH, CRASH_LENGTH, CRASH_WIDTH, DT,
+    LANE_LIMIT, LANE_WIDTH, MAX_BALLAST_KG, MIN_HEADWAY,
     ON_TRACK_LIMIT, PIT_BOX_X, PIT_ENTRY, PIT_EXIT, PIT_LIMIT, PIT_MERGE_X, PIT_SPEED_LINE, PIT_X,
     REPAIR_SECONDS, SEGMENTS, SPIN_SECONDS, TIRE_SERVICE_SECONDS, TRACK_LENGTH, WAKE_LATERAL_RANGE,
     WAKE_LENGTH, Problem, Simulation,
@@ -66,6 +67,8 @@ TRACK = {
     "car_width": CAR_WIDTH,
     "car_scale": CAR_SCALE,
     "headway": MIN_HEADWAY,
+    "collision_length": CRASH_LENGTH,
+    "collision_width": CRASH_WIDTH,
     "lane_min": -LANE_LIMIT,
     "lane_max": LANE_LIMIT,
     "on_track_limit": ON_TRACK_LIMIT,

@@ -238,7 +238,7 @@
           <span><i class="swatch" style="--swatch:var(--orange)"></i>LMGT3</span>
           <span><i class="swatch" style="--swatch:#72d6f758"></i>Wake · 45 m behind</span>
           <span><i class="swatch" style="--swatch:var(--blue)"></i>Pit lane and service</span>
-          <span><i class="swatch" style="--swatch:#e8f1fa"></i>Hovered or selected car · body and clearance</span>
+          <span><i class="swatch" style="--swatch:#e8f1fa"></i>Selected car · body, hitbox, and clearance</span>
         </div>
       </section>
       <section class="panel" aria-labelledby="chart-heading">
@@ -966,6 +966,13 @@ function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
   ctx.restore();
 }
 
+function spriteScales() {
+  // Keep the same dimensions in map units throughout the race. Both cameras
+  // magnify them just as they magnify distances along the circuit.
+  const length = track.collision_length * 0.86 * roadStations.at(-1) / track.length;
+  return [length / 6.4, 0.58 * length / 7.4];
+}
+
 function carFootprint(car) {
   const halfLength = track.car_length / 2;
   const halfWidth = track.car_width / (2 * track.lane_width);
@@ -975,11 +982,12 @@ function carFootprint(car) {
   };
 }
 
-function clearanceBox(car) {
-  const body = carFootprint(car);
+function collisionBox(car) {
+  const halfLength = track.collision_length / 2;
+  const halfWidth = track.collision_width / 2;
   return {
-    ...body,
-    rear: car.visualY - track.headway / 2, front: car.visualY + track.headway / 2,
+    rear: car.visualY - halfLength, front: car.visualY + halfLength,
+    left: car.x - halfWidth, right: car.x + halfWidth,
   };
 }
 
@@ -997,8 +1005,11 @@ function drawBox(ctx, box, project, fill, stroke) {
 
 function drawClearance(ctx, car, project, lineWidth) {
   ctx.lineWidth = lineWidth;
-  drawBox(ctx, clearanceBox(car), project, "#72d6f72e", colors.blue);
-  drawBox(ctx, carFootprint(car), project, "#ffffff17", "#e8f1fa");
+  const body = carFootprint(car);
+  const clearance = { ...body, rear: car.visualY - track.headway / 2, front: car.visualY + track.headway / 2 };
+  drawBox(ctx, clearance, project, "#72d6f72e", colors.blue);
+  drawBox(ctx, body, project, "#ffffff17", "#e8f1fa");
+  drawBox(ctx, collisionBox(car), project, "#0000", "#f0ce94");
 }
 
 const focused = car => car.id === selectedCar || car.id === hoveredCar;
@@ -1365,11 +1376,7 @@ function drawMap(cars, leader) {
     ctx.fillText(text, anchor, clamp(y, (8 - mapY) / mapScale, (h - 20 - mapY) / mapScale));
   }
   mapHits.length = 0;
-  // Use compact sprites on the grid so each car in the double-file rows is visible.
-  const spriteSize = track.car_scale * Math.min(
-    Math.max(0.78, 0.46 / mapScale), 0.25 + (state?.time ?? 0) * 0.35,
-  );
-  const spriteWidth = Math.min(spriteSize, view.laneWidth * track.car_width / (mapScale * track.lane_width * 7.4));
+  const [spriteSize, spriteWidth] = spriteScales();
   for (const car of cars) {
     const [x, y, tangent] = mapCarPosition(car, view);
     drawSpinSmoke(ctx, car, x, y, tangent, view.scale);
@@ -1403,7 +1410,7 @@ function drawLeaderCamera(cars, leader) {
   // Keep the overview's orientation and pan the crop around the leader.
   const zoom = 3 * Math.min(w, h) / 58;
   const view = leaderView = courseView(leaderView, zoom, 6);
-  const [leadX, leadY, tangent] = mapCarPosition(leader, view);
+  const [leadX, leadY] = mapCarPosition(leader, view);
   ctx.save();
   ctx.translate(w / 2, h / 2);
   ctx.scale(zoom, zoom);
@@ -1412,14 +1419,12 @@ function drawLeaderCamera(cars, leader) {
   drawSlipstream(ctx, cars, view);
   drawIncidentEffects(ctx, view);
 
-  const spriteSize = 0.13 * track.car_scale * view.referenceLaneWidth / zoom;
-  const spriteWidth = 0.63 * spriteSize * view.laneWidth / view.referenceLaneWidth;
+  const [spriteSize, spriteWidth] = spriteScales();
   for (const car of cars) {
-    const [x, y, heading] = car.id === leader.id
-      ? [leadX, leadY, tangent] : mapCarPosition(car, view);
+    const [x, y, tangent] = mapCarPosition(car, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
-    drawSpinSmoke(ctx, car, x, y, heading, view.scale);
-    sprite(ctx, car, x, y, carHeading(car, heading), spriteSize, spriteWidth);
+    drawSpinSmoke(ctx, car, x, y, tangent, view.scale);
+    sprite(ctx, car, x, y, carHeading(car, tangent), spriteSize, spriteWidth);
     drawServiceRing(ctx, car, x, y, zoom, 8);
     if (demoArmed) cameraHits.push({ x: w / 2 + (x - leadX) * zoom, y: h / 2 + (y - leadY) * zoom, car });
   }

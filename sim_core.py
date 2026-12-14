@@ -22,6 +22,8 @@ MANUFACTURER_BALLAST_KG = {
     "Toyota": 30.0, "BMW": 20.0, "Ferrari": 15.0, "Cadillac": 10.0, "Alpine": 5.0,
 }
 MIN_HEADWAY = 7.0
+CRASH_LENGTH = 6.4
+CRASH_WIDTH = 0.84  # lateral lane units
 LATERAL_OVERLAP = 0.72
 PASS_CLEARANCE = 0.75
 PASS_RANGE = 28.0
@@ -64,8 +66,6 @@ TIRE_COOL = 5.5e-7
 TIRE_SCRUB = 0.004
 TRAFFIC_ALPHA = -np.expm1(-DT / 45.0)
 MECHANICAL_RATE = 0.15 / 3600  # per car per simulation second
-CRASH_LENGTH = 5.2
-CRASH_WIDTH = 0.68
 IMPACT_COOLDOWN = 1.5
 REACTION_ERROR_RATE = 0.12  # per second in a close, closing approach
 FCY_SPEED = 80 / 3.6
