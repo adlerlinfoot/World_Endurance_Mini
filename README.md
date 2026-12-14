@@ -13,7 +13,7 @@ uvicorn server:app --reload
 
 Open http://127.0.0.1:8000. The dashboard uses Canvas and the same-origin `/ws` connection. All tabs share one running simulation.
 
-The rolling start places the Hypercar pack on the approach to the Porsche Curves. Set **LMGT3 traffic** to `0` and press **Reset** for the Hypercar-only baseline. For a comparable run, set it to `20` and reset with the same Hypercar count. Changing LMGT3 count during a run adds or removes traffic immediately. Changing Hypercar count starts a fresh run. Pause and reset preserve the selected grid and speed. Click the unrolled track to inspect a 600 m window and use the arrow keys to pan it. Hover over a car to see its speed, lane and exact position.
+The race opens with a double-file rolling grid on the main straight, with Hypercars leading LMGT3s. Press **Start** to release the grid. Changing LMGT3 count on the grid changes its rear rows. In a full rolling start, the Hypercars need time to catch the back of the LMGT3 field. To see the effect sooner, start with **LMGT3 traffic** at `0`, then raise it to `20` during the run to place traffic ahead. Changing Hypercar count or pressing **Reset** stages a fresh grid at the selected simulation speed. Click the unrolled track to inspect a 600 m window and use the arrow keys to pan it. Hover over a car to see its speed, lane and exact position.
 
 The gap chart shows the last 90 simulation seconds. Gap spread is the population standard deviation of the gaps between consecutive Hypercars in race order. P1–P2 is the longitudinal distance between the first two Hypercars. Both values are in metres and use unwrapped race progress. Average lap time covers completed Hypercar laps measured from each car's rolling start position.
 
@@ -23,8 +23,10 @@ The gap chart shows the last 90 simulation seconds. Gap spread is the population
 from sim_core import Simulation
 
 for gt3 in (0, 20):
-    race = Simulation(hypercars=12, gt3=gt3, seed=42)
-    race.step(6000)  # 300 simulation seconds
+    race = Simulation(hypercars=12, gt3=0, seed=42)
+    race.step(400)  # Start both experiments with the same grid for 20 seconds.
+    race.set_gt3_count(gt3)
+    race.step(5600)  # Measure at 300 simulation seconds.
     snapshot = race.snapshot()
     print(gt3, snapshot["gap_std"], snapshot["p1_p2_gap"], snapshot["avg_hy_lap"])
 ```

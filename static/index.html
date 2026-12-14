@@ -202,7 +202,7 @@
             <button data-speed="5" aria-pressed="false" disabled>5×</button>
             <button data-speed="10" aria-pressed="false" disabled>10×</button>
           </div>
-          <div class="buttons actions"><button id="pause" disabled>Pause</button><button id="reset" disabled>Reset</button></div>
+          <div class="buttons actions"><button id="pause" disabled>Start</button><button id="reset" disabled>Reset</button></div>
         </div>
       </section>
       <section class="panel" aria-labelledby="metrics-heading">
@@ -308,7 +308,8 @@ function connect() {
 }
 
 function updateTelemetry() {
-  status(state.paused ? "Paused" : "Live", !state.paused);
+  const onGrid = state.paused && state.time === 0;
+  status(onGrid ? "On grid" : state.paused ? "Paused" : "Live", !state.paused);
   $("clock").textContent = timeLabel(state.time);
   for (const [key, outputId] of [["hypercars", "hy-value"], ["gt3", "gt-value"]]) {
     const request = pending.get(key);
@@ -319,7 +320,7 @@ function updateTelemetry() {
     }
   }
   $("traffic-mode").textContent = state.gt3 === 0 ? "Hypercar-only baseline" : "Mixed-class traffic";
-  $("pause").textContent = state.paused ? "Resume" : "Pause";
+  $("pause").textContent = onGrid ? "Start" : state.paused ? "Resume" : "Pause";
   for (const button of document.querySelectorAll("[data-speed]")) {
     button.setAttribute("aria-pressed", Number(button.dataset.speed) === state.speed);
   }
@@ -570,7 +571,7 @@ function drawMap(cars) {
   ctx.scale(mapScale, mapScale);
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
-  // Draw the loop as one path for uninterrupted borders, lanes and dashes.
+  // Draw the loop as one path for uninterrupted circuit edges.
   const loop = mapSections.flat();
   paths(ctx, [loop]);
   ctx.closePath();
@@ -590,19 +591,6 @@ function drawMap(cars) {
     ctx.strokeStyle = trackColor(segment);
     ctx.stroke();
   }
-  for (const offset of [-3.2, 3.2]) {
-    const lane = loop.map(([x, y], i) => {
-      const before = loop[wrap(i - 1, loop.length)], after = loop[(i + 1) % loop.length];
-      const angle = Math.atan2(after[1] - before[1], after[0] - before[0]);
-      return [x - Math.sin(angle) * offset, y + Math.cos(angle) * offset];
-    });
-    paths(ctx, [lane]);
-    ctx.lineWidth = 0.75;
-    ctx.setLineDash([4, 5]);
-    ctx.strokeStyle = "#e1e8f66a";
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
   const [sx, sy, heading] = pointAt(0);
   ctx.save();
   ctx.translate(sx, sy);
@@ -622,11 +610,13 @@ function drawMap(cars) {
     ctx.fillText(text, x, y);
   }
   mapHits.length = 0;
+  // Use compact sprites on the grid so each car in the double-file rows is visible.
+  const spriteSize = Math.min(Math.max(1, 0.58 / mapScale), 0.29 + (state?.time ?? 0) * 0.5);
   for (const car of cars) {
     const [centerX, centerY, angle] = pointAt(car.visualY);
     const x = centerX - Math.sin(angle) * car.visualX * 5.8;
     const y = centerY + Math.cos(angle) * car.visualX * 5.8;
-    sprite(ctx, car, x, y, angle, Math.max(1, 0.58 / mapScale));
+    sprite(ctx, car, x, y, angle, spriteSize);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
   }
   ctx.restore();

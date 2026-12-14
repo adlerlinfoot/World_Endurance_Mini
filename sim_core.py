@@ -16,6 +16,10 @@ SAFETY_BUFFER = 2.2
 MIN_HEADWAY = CAR_LENGTH + SAFETY_BUFFER
 LOOKAHEAD = 260.0
 WAKE_LENGTH = 45.0
+GRID_FRONT = 940.0
+GRID_ROW_SPACING = 32.0
+GRID_STAGGER = 3.0
+GRID_SPEED = 35.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,7 +185,7 @@ class Simulation:
         self.last_lap = np.empty(0)
         self.parameters = np.empty((0, 4))
         for slot in range(hypercars):
-            self._add_car("HY", slot, 12070.0 - 46.0 * slot)
+            self._add_grid_car("HY", slot, first_row=0)
         self.set_gt3_count(gt3)
 
     @property
@@ -193,7 +197,12 @@ class Simulation:
         if type(count) is not int or not 0 <= count <= 30:
             raise ValueError("LMGT3 count must be an integer from 0 to 30.")
 
-    def _add_car(self, category, slot, progress):
+    def _add_grid_car(self, category, slot, first_row):
+        row, side = divmod(slot, 2)
+        progress = GRID_FRONT - (first_row + row) * GRID_ROW_SPACING - side * GRID_STAGGER
+        self._add_car(category, slot, progress, grid_lane=(-1, 1)[side])
+
+    def _add_car(self, category, slot, progress, *, grid_lane=None):
         roster = LIVERIES[category]
         model, number, color, accent = roster[slot % len(roster)]
         if slot >= len(roster):
@@ -206,10 +215,13 @@ class Simulation:
         params = np.array([spec.top_speed, spec.acceleration, spec.braking, spec.lateral_grip])
         params *= rng.uniform(0.997, 1.003, len(params))
         self.parameters = np.vstack((self.parameters, params))
-        index, lane = sector_at(progress)
-        speed = min(61.0, 0.92 * params[0], 0.97 * sqrt(params[3] * RADII[index]))
-        speed = min(speed, braking_target(np.array([progress % TRACK_LENGTH]), np.array([speed]),
-                                          params[3:4], params[2:3] * 0.985)[0])
+        if grid_lane is None:
+            index, lane = sector_at(progress)
+            speed = min(61.0, 0.92 * params[0], 0.97 * sqrt(params[3] * RADII[index]))
+            speed = min(speed, braking_target(np.array([progress % TRACK_LENGTH]), np.array([speed]),
+                                              params[3:4], params[2:3] * 0.985)[0])
+        else:
+            lane, speed = grid_lane, GRID_SPEED
         self.progress = np.append(self.progress, progress)
         self.start = np.append(self.start, progress)
         self.joined_at = np.append(self.joined_at, self.time)
@@ -229,6 +241,15 @@ class Simulation:
             for field in ("progress", "start", "joined_at", "lane", "speed", "warnings",
                           "laps", "lap_times", "last_lap", "parameters"):
                 setattr(self, field, getattr(self, field)[:end])
+        elif not self.steps:
+            first_gt3_row = (self.hypercars + 1) // 2
+            for slot in range(self.gt3, count):
+                self._add_grid_car("GT3", slot, first_row=first_gt3_row)
+        else:
+            self._inject_gt3(count)
+        self.gt3 = count
+
+    def _inject_gt3(self, count):
         leader = np.max(self.progress[:self.hypercars])
         anchor = np.max(self.progress[self.hypercars:], initial=-inf) if self.gt3 else leader + TRACK_LENGTH
         # A small packet ahead of the leader makes the first catch observable.
@@ -244,7 +265,6 @@ class Simulation:
                     break
                 progress += 27.0
             self._add_car("GT3", slot, progress)
-        self.gt3 = count
 
     def _wake(self, gaps):
         offsets = self.lane[None, :] - self.lane[:, None]

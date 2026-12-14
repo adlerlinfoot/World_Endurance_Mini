@@ -54,7 +54,7 @@ TRACK = {
 class Race:
     def __init__(self):
         self.sim = Simulation()
-        self.paused = False
+        self.paused = True
         self.speed = 1
         self.remainder = 0.0
         self.updated = asyncio.Event()
@@ -72,6 +72,7 @@ class Race:
             if message.hypercars is not None and message.hypercars != self.sim.hypercars:
                 self.sim.reset(message.hypercars, message.gt3)
                 self.remainder = 0
+                self.paused = True
             elif message.gt3 is not None:
                 self.sim.set_gt3_count(message.gt3)
             if message.speed is not None:
@@ -81,6 +82,7 @@ class Race:
         else:
             self.sim.reset()
             self.remainder = 0
+            self.paused = True
 
     async def run(self):
         loop = asyncio.get_running_loop()

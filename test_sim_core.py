@@ -19,13 +19,31 @@ class SimulationTests(unittest.TestCase):
     def test_maximum_grid_keeps_headway_through_start_finish(self):
         sim = Simulation(24, 30)
         crossed = np.zeros(54, dtype=bool)
-        for _ in range(1200):
+        for _ in range(5600):
             before = sim.progress % TRACK_LENGTH
             sim.step()
             crossed |= sim.progress % TRACK_LENGTH < before
             self.assert_headway(sim)
         self.assertTrue(np.any(crossed[:24]))
         self.assertTrue(np.any(crossed[24:]))
+
+    def test_initial_and_reset_grids_are_double_file_with_hypercars_first(self):
+        sim = Simulation(23, 0)
+        hypercar_progress = sim.progress.copy()
+        sim.set_gt3_count(30)
+        np.testing.assert_array_equal(sim.progress[:23], hypercar_progress)
+        for positions, lanes in ((sim.progress[:23], sim.lane[:23]),
+                                 (sim.progress[23:], sim.lane[23:])):
+            np.testing.assert_array_equal(lanes[::2], -1)
+            np.testing.assert_array_equal(lanes[1::2], 1)
+            self.assertTrue(np.all(np.diff(positions[::2]) == np.diff(positions[::2])[0]))
+        self.assertTrue(np.all((sim.progress >= 0) & (sim.progress < 1050)))
+        self.assertGreater(sim.progress[22], sim.progress[23])
+        self.assertEqual(len(set(sim.speed)), 1)
+        self.assert_headway(sim)
+        positions = sim.progress.copy()
+        sim.step(200).reset()
+        np.testing.assert_array_equal(sim.progress, positions)
 
     def test_gt3_injection_preserves_hypercar_state(self):
         sim = Simulation(12, 0).step(900)
