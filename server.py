@@ -6,16 +6,16 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from sim_core import (
-    AMBIENT_TEMP, CAR_LENGTH, CAR_SCALE, CAR_WIDTH, CRASH_LENGTH, CRASH_WIDTH, DT,
+    AMBIENT_TEMP, CAR_LENGTH, CAR_WIDTH, CRASH_LENGTH, CRASH_WIDTH, DT,
     LANE_LIMIT, LANE_WIDTH, MAX_BALLAST_KG, MIN_HEADWAY,
     ON_TRACK_LIMIT, PIT_BOX_X, PIT_ENTRY, PIT_EXIT, PIT_LIMIT, PIT_MERGE_X, PIT_SPEED_LINE, PIT_X,
-    REPAIR_SECONDS, SEGMENTS, SPIN_SECONDS, TIRE_SERVICE_SECONDS, TRACK_LENGTH, WAKE_LATERAL_RANGE,
+    REPAIR_SECONDS, SEGMENTS, SPIN_SECONDS, TIRE_SERVICE_SECONDS, TRACK_LENGTH, TRACK_WIDTH, WAKE_LATERAL_RANGE,
     WAKE_LENGTH, Problem, Simulation,
 )
 
@@ -42,7 +42,14 @@ class Pause(Command):
     paused: bool
 
 
-class Reset(Command):
+Seed = Annotated[int, Field(ge=0, le=4294967295)]
+
+
+class ResetOptions(Command):
+    seed: Seed | None = None
+
+
+class Reset(ResetOptions):
     type: Literal["reset"]
 
 
@@ -66,7 +73,7 @@ TRACK = {
     "length": TRACK_LENGTH,
     "car_length": CAR_LENGTH,
     "car_width": CAR_WIDTH,
-    "car_scale": CAR_SCALE,
+    "track_width": TRACK_WIDTH,
     "headway": MIN_HEADWAY,
     "collision_length": CRASH_LENGTH,
     "collision_width": CRASH_WIDTH,
@@ -131,7 +138,7 @@ class Race:
         elif isinstance(message, Ballast):
             return self.change_ballast(message)
         else:
-            self.sim.reset()
+            self.sim.reset(seed=message.seed)
             self.remainder = 0
             self.paused = True
 
@@ -193,6 +200,15 @@ app.mount("/static", StaticFiles(directory=INDEX.parent), name="static")
 @app.get("/", include_in_schema=False)
 async def dashboard():
     return FileResponse(INDEX, media_type="text/html")
+
+
+@app.post("/api/reset")
+async def reset_race(options: ResetOptions | None = None,
+                     seed: Annotated[int | None, Query(ge=0, le=4294967295)] = None):
+    race: Race = app.state.race
+    race.command(Reset(type="reset", seed=seed if seed is not None else options.seed if options else None))
+    race.publish()
+    return json.loads(race.frame)
 
 
 @app.websocket("/ws")

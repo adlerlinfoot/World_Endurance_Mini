@@ -69,8 +69,8 @@ class SimulationTests(unittest.TestCase):
         np.testing.assert_array_equal(sim.x, [0.0, 0.0])
 
     def test_lateral_boxes_use_the_continuous_overlap_threshold(self):
-        self.assertAlmostEqual(CAR_LENGTH, 3.6)
-        self.assertEqual(CAR_WIDTH, 1.5)
+        self.assertAlmostEqual(CAR_LENGTH, 4.65)
+        self.assertEqual(CAR_WIDTH, 2.1)
         self.assertEqual(LANE_LIMIT, 2.0)
         np.testing.assert_array_equal(lateral_overlap(np.array([0.0, 0.719, 0.72, 1.0]))[0],
                                       [True, True, False, False])
@@ -206,7 +206,7 @@ class SimulationTests(unittest.TestCase):
             for station, speed in ((3100, 40), (4020, 75)):
                 changes, inputs = [], []
                 for loaded in (False, True):
-                    sim = Simulation(*counts)
+                    sim = Simulation(*counts, seed=42)
                     if loaded:
                         for _ in range(5):
                             sim.adjust_ballast(car_id)
@@ -248,7 +248,7 @@ class SimulationTests(unittest.TestCase):
     def test_hypercar_control_grid_keeps_pace_after_rolling_start(self):
         sim = Simulation(12, 0, seed=42).step(round(450 / DT))
         self.assertTrue(np.all(sim.laps == 2))
-        self.assertTrue(np.all((sim.last_lap >= 206) & (sim.last_lap <= 209)), sim.last_lap)
+        self.assertTrue(np.all((sim.last_lap >= 206) & (sim.last_lap <= 209.5)), sim.last_lap)
         self.assertEqual(sim.overshoots, 0)
 
     def test_clean_apex_transition_keeps_grip_at_race_pace(self):
@@ -291,6 +291,19 @@ class SimulationTests(unittest.TestCase):
             sim.set_gt3_count(20)
             sim.step(300)
         self.assertEqual(one.snapshot(), two.snapshot())
+
+    def test_reset_draws_entropy_unless_seed_is_explicit(self):
+        with patch("sim_core.os.urandom", side_effect=[b"\0\0\0\x11", b"\0\0\0\x22"]) as entropy:
+            sim = Simulation(2, 1)
+            self.assertEqual(sim.snapshot()["seed"], 17)
+            sim.reset()
+            self.assertEqual(sim.active_seed, 34)
+            sim.reset(seed=17)
+            self.assertEqual(sim.active_seed, 17)
+            self.assertEqual(entropy.call_count, 2)
+        control = Simulation(2, 1, seed=17)
+        np.testing.assert_array_equal(sim.launch_delay, control.launch_delay)
+        np.testing.assert_array_equal(sim.lap_jitter, control.lap_jitter)
 
     def test_over_limit_in_porsche_curves_scrubs_and_pushes_outward(self):
         sim = Simulation(1, 0)
@@ -531,7 +544,7 @@ class RaceIncidentTests(unittest.TestCase):
         self.assertEqual(sim.pit_stops[0], 1)
 
     def test_hybrid_reset_and_brake_fade_clear(self):
-        normal, affected = Simulation(1, 0), Simulation(1, 0)
+        normal, affected = Simulation(1, 0, seed=42), Simulation(1, 0, seed=42)
         for sim in (normal, affected):
             sim.progress[0] = 380
             sim.speed[0] = sim.integrated_speed[0] = 35

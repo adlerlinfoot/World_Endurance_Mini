@@ -45,6 +45,8 @@ The strip shows five lateral guides from −2 to +2. The asphalt extends from �
 
 Each car has a 3.6 × 1.5 m footprint. Cars whose centers are less than 0.72 lateral units apart normally keep at least 12.4 m of longitudinal headway, including during steering and across start/finish. With crashes enabled, swept contact is checked against an 11.8 m by 0.84 lateral-unit hitbox. Both map views draw fixed-size sprites at 23% of the asphalt width. On a straight or gentle curve, a car in the wake can begin a pass at a gap of 8–42 m if its potential speed exceeds the leader’s by more than 0.4 m/s. Passing uses offsets −0.85 and +0.85, checked for 18 m of forward and 13 m of rear clearance. On passing terrain the following controller brakes for a blocked lane within 18 m when there is no safe passing lane. Hard collision clearance still applies throughout the move. A passing car gets a 1.2% drag reduction within the 4–35 m wake window. Hover over or select a car to see its footprint, collision box and headway on the overview and diagnostic strip. A late pass or externally forced speed that exceeds available grip triggers an immediate 18% speed scrub and a rate-limited outward move, subject to clearance.
 
+Pass an explicit seed to `Simulation(seed=42)` or `race.reset(seed=42)` for reproducible runs. With no seed, the browser and headless resets draw a new one. The active seed is available in the telemetry header, in `snapshot()["seed"]`, and on `race.active_seed`. `POST /api/reset?seed=42` and `POST /api/reset` with a JSON body of `{"seed": 42}` both replay a seed on the shared dashboard.
+
 Run the headless regression suite with `python -m unittest -v`.
 
 ## Manufacturer pace and race incidents

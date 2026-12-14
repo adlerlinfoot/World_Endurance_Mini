@@ -160,7 +160,7 @@
         sample = 0.15 * sin(phase) + 0.10 * sin(2 * phase) + 0.22 * sin(combustion)
           + 0.12 * tone * sin(2 * combustion) + 0.06 * tone * sin(3 * combustion)
           + (off ? 0.10 : 0.035) * texture * pulse;
-        if (off) sample *= 0.65 + 0.25 * sin(tau * 16 * t) + 0.10 * sin(tau * 23 * t);
+        if (off) sample *= 0.78 + 0.06 * sin(tau * 16 * t);
         if (limiter) sample *= 0.40 + 0.60 * (0.5 + 0.5 * sin(tau * 18 * t)) ** 3;
       }
       samples[i] = sample;
@@ -222,8 +222,7 @@
     }
   }
 
-  // A loop starts immediately with synthetic sound. An available recording
-  // joins with a short crossfade without interrupting the current pitch.
+  // The cockpit recording rides over a separate continuous combustion bed.
   class AudioLoop {
     constructor(samples, key, state, id, bus) {
       this.ctx = samples.ctx;
@@ -232,7 +231,7 @@
       this.cockpit = state === "int_on_throttle";
       this.parts = new Set();
       this.closed = false;
-      this.swap(samples.fallback(key, state, true), false);
+      if (!this.cockpit) this.swap(samples.fallback(key, state, true), false);
       // The combustion bed has no baked-in lift or downshift and stays audible under braking.
       if (state === "int_off_throttle" || state === "cabin_road") return;
       samples.request(key, state, id).then(buffer => {
@@ -279,7 +278,7 @@
       const blend = this.cockpit && [...this.parts].some(part => part.recording) ? recordingMix : 0;
       for (const part of this.parts) {
         const partRate = this.cockpit && part.recording ? clamp(1 + (rate - 1) * 0.7, 0.68, 1.22) : rate;
-        target(part.source.playbackRate, partRate, now, 0.035);
+        target(part.source.playbackRate, partRate, now, this.cockpit ? 0.10 : 0.065);
         if (this.cockpit) target(part.gain.gain, part.recording ? blend * part.trim : 1 - blend, now, 0.105);
       }
     }
@@ -457,7 +456,8 @@
       transmission.connect(whine).connect(cabin);
       transmission.start(now);
       const road = this.channel(cabin, profile(car), "cabin_road", car.id);
-      const voice = { id: car.id, presence, cut, cabin, transmission, whine, road, channels: {} };
+      const voice = { id: car.id, presence, cut, cabin, transmission, whine, road, channels: {},
+        lastCut: -Infinity, load: null, mixedAt: now };
       this.onboard = voice;
       return voice;
     }
@@ -466,18 +466,22 @@
       const voice = this.onboardVoice(car, now);
       const limited = car.pit_phase !== "race" && (car.pit_phase !== "entry" || car.v * 3.6 <= 61);
       const state = drive.ev ? "ev_whine" : car.pit_phase === "service" ? "service" : limited ? "pit_limiter" : "drive";
-      const demand = engineLoad(car);
+      const load = engineLoad(car);
+      const dt = now - voice.mixedAt;
+      voice.mixedAt = now;
+      voice.load = voice.load === null ? load : voice.load + (load - voice.load) * (1 - Math.exp(-dt / 0.15));
+      const demand = voice.load;
       const roadSpeed = clamp(car.v / 85, 0, 1);
       const revWeight = clamp((drive.rpm - 3600) / 2600, 0, 1);
-      const recorded = 0.68 * revWeight ** 2 * (3 - 2 * revWeight);
+      const recorded = 0.48 * revWeight ** 2 * (3 - 2 * revWeight);
       target(voice.cabin.frequency, 1250 + 1650 * roadSpeed + 650 * demand, now, 0.11);
       target(voice.transmission.frequency, 175 + car.v * (7.5 + 0.38 * drive.gear), now, 0.075);
       target(voice.whine.gain, !paused && state === "drive" ? roadSpeed * (0.009 + 0.009 * demand) : 0, now);
       target(voice.road.gain.gain, paused ? 0 : 0.18 * roadSpeed ** 1.25, now, 0.11);
       voice.road.loop.pitch(0.7 + 0.6 * roadSpeed, now);
       const channels = {
-        int_on_throttle: state === "drive" ? demand : 0,
-        int_off_throttle: state === "drive" ? 0.32 + 0.58 * (1 - demand) : state === "pit_limiter" ? 0.35 : 0,
+        int_on_throttle: state === "drive" ? 0.60 * demand : 0,
+        int_off_throttle: state === "drive" ? 0.85 + 0.12 * demand : state === "pit_limiter" ? 0.35 : 0,
         pit_limiter: state === "pit_limiter" ? (car.v < 0.3 ? 0.26 : 0.72) : 0,
         ev_whine: state === "ev_whine" ? 0.8 : 0,
       };
@@ -496,11 +500,12 @@
         channel.loop.pitch(rate, now, recorded);
       }
       target(voice.presence.gain, paused ? 0 : 0.72, now, 0.065);
-      if (state === "drive" && drive.upshift && !drive.bump) {
+      if (state === "drive" && drive.upshift && !drive.bump && now - voice.lastCut > 0.22) {
+        voice.lastCut = now;
         const gain = voice.cut.gain;
         gain.cancelScheduledValues(now);
         gain.setValueAtTime(1, now);
-        gain.linearRampToValueAtTime(0.13, now + 0.006);
+        gain.linearRampToValueAtTime(0.68, now + 0.012);
         gain.linearRampToValueAtTime(1, now + 0.060);
       }
       if (drive.bump) this.oneShot("shared", "ice_bump_start", "shared", 0.58);

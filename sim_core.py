@@ -8,14 +8,15 @@ from collections import deque
 from dataclasses import dataclass
 from enum import IntEnum
 from math import inf, sqrt
+import os
 
 import numpy as np
 
 TRACK_LENGTH = 13_626.0
 DT = 0.05
-CAR_SCALE = 0.75
-CAR_LENGTH = round(4.8 * CAR_SCALE, 2)
-CAR_WIDTH = 2.0 * CAR_SCALE
+CAR_LENGTH = 4.65
+CAR_WIDTH = 2.1
+TRACK_WIDTH = 10.0
 MAX_BALLAST_KG = 45.0
 BALLAST_STEP_KG = 10.0
 MANUFACTURER_BALLAST_KG = {
@@ -35,8 +36,8 @@ PASS_TOW_DECAY = np.exp(-DT / 1.7)
 PASS_REAR_CLEARANCE = 13.0
 PASS_FORWARD_CLEARANCE = 18.0
 PASS_OFFSETS = np.array([-0.85, 0.85])
-LANE_WIDTH = CAR_WIDTH / LATERAL_OVERLAP
 ON_TRACK_LIMIT = 1.15
+LANE_WIDTH = TRACK_WIDTH / (2 * ON_TRACK_LIMIT)
 LANE_LIMIT = 2.0
 MAX_LAT_RATE = 2.2
 WAKE_LATERAL_RANGE = 1.0
@@ -385,25 +386,26 @@ class Entry:
 class Simulation:
     """Own the fleet, update it in fixed 50 ms steps, and expose JSON-ready state."""
 
-    def __init__(self, hypercars: int = 12, gt3: int = 16, seed: int = 42, stint_speed: int = 1,
+    def __init__(self, hypercars: int = 12, gt3: int = 16, seed: int | None = None, stint_speed: int = 1,
                  *, problems_enabled: bool = False, crashes_enabled: bool = False):
-        self.seed = seed
         self.problems_enabled = problems_enabled
         self.crashes_enabled = crashes_enabled
         self.set_stint_speed(stint_speed)
-        self.reset(hypercars, gt3)
+        self.reset(hypercars, gt3, seed=seed)
 
     def set_stint_speed(self, speed: int):
         if type(speed) is not int or speed not in (1, 4):
             raise ValueError("Stint speed must be 1 or 4.")
         self.stint_speed = speed
 
-    def reset(self, hypercars: int | None = None, gt3: int | None = None):
+    def reset(self, hypercars: int | None = None, gt3: int | None = None, *, seed: int | None = None):
         hypercars = self.hypercars if hypercars is None else hypercars
         gt3 = self.gt3 if gt3 is None else gt3
         if type(hypercars) is not int or not 0 <= hypercars <= 24:
             raise ValueError("Hypercar count must be an integer from 0 to 24.")
         self._validate_gt3(gt3)
+        self.active_seed = int.from_bytes(os.urandom(4), "big") if seed is None else seed
+        self.rng = np.random.default_rng(self.active_seed)
         self.hypercars = hypercars
         self.gt3 = 0
         self.steps = 0
@@ -446,10 +448,9 @@ class Simulation:
         self.pit_total = np.empty(0)
         self.pit_fresh_tires = np.empty(0, dtype=bool)
         self.pit_stops = np.empty(0, dtype=int)
-        self.pit_rng = np.random.default_rng([self.seed, 24])
-        self.problem_rng = np.random.default_rng([self.seed, 31])
-        self.impact_rng = np.random.default_rng([self.seed, 32])
-        self.reaction_rng = np.random.default_rng([self.seed, 33])
+        self.impact_rng = self.rng
+        self.launch_delay = np.empty(0)
+        self.lap_jitter = np.empty(0)
         self.archetype_factors = np.empty((0, 3))
         self.impact_until = np.empty((0, 0))
         self.contact_latched = np.empty((0, 0), dtype=bool)
@@ -496,7 +497,7 @@ class Simulation:
             setattr(self, field, np.append(getattr(self, field), value))
         # Each grid slot gets its own seeded micro-variation. Injecting traffic
         # cannot perturb the Hypercar parameters or reroll existing cars.
-        rng = np.random.default_rng([self.seed, category == "GT3", slot])
+        rng = np.random.default_rng([self.active_seed, category == "GT3", slot])
         params = np.array([spec.top_speed * archetype.top_speed, spec.acceleration,
                            spec.braking, spec.lateral_grip * archetype.grip])
         params *= rng.uniform(0.997, 1.003, len(params))
@@ -518,6 +519,8 @@ class Simulation:
         else:
             x, speed = grid_x, GRID_SPEED
         self.progress = np.append(self.progress, progress)
+        self.launch_delay = np.append(self.launch_delay, self.rng.uniform(0.0, 0.35) if grid_x is not None else 0.0)
+        self.lap_jitter = np.append(self.lap_jitter, self.rng.normal(0.0, 0.15))
         self.grid_car = np.append(self.grid_car, grid_x is not None)
         timing_line = 0.0 if grid_x is not None else np.ceil(progress / TRACK_LENGTH) * TRACK_LENGTH
         self.timing_line = np.append(self.timing_line, timing_line)
@@ -562,7 +565,7 @@ class Simulation:
             for field in ("progress", "grid_car", "timing_line", "timed_from",
                           "x", "target_x", "vx", "decel", "throttle", "sigma_air", "pass_leader", "pass_tow", "pushing", "speed",
                           "integrated_speed", "speed_override", "warnings", "laps",
-                          "lap_times", "last_lap", "parameters", "pace", "driver_style", "fuel_frac",
+                          "lap_times", "last_lap", "launch_delay", "lap_jitter", "parameters", "pace", "driver_style", "fuel_frac",
                           "fuel_per_m", "tire_wear", "tire_temp", "traffic_mem", "pit_armed",
                           "pit_phase", "pit_origin", "pit_box", "pit_remaining", "pit_total",
                           "pit_fresh_tires", "pit_stops", "archetype_factors", "ballast_kg", *INCIDENT_FIELDS):
@@ -690,8 +693,8 @@ class Simulation:
                         & (self.progress >= GRID_LANE_HOLD) & (self.runoff_until <= self.time))
             cars = np.flatnonzero(eligible)
             probability = -np.expm1(-MECHANICAL_RATE * DT * self.archetype_factors[cars, 2])
-            for car in cars[self.problem_rng.random(cars.size) < probability]:
-                outcome = np.searchsorted([0.35, 0.65, 0.85], self.problem_rng.random(), side="right") + 1
+            for car in cars[self.rng.random(cars.size) < probability]:
+                outcome = np.searchsorted([0.35, 0.65, 0.85], self.rng.random(), side="right") + 1
                 self._mechanical_event(car, Problem(outcome))
         fading = ((self.problem == Problem.BRAKE_FADE) & (self.progress >= self.fade_at) &
                   (self.pit_phase == PitPhase.RACE))
@@ -815,7 +818,7 @@ class Simulation:
         eligible &= (headway <= 25) & (closing > 5) & (closing_time < 1.2)
         eligible &= (self.reaction_until <= self.time) & ~self._ghost_rejoin()
         cars = np.flatnonzero(eligible)
-        error = cars[self.reaction_rng.random(cars.size) < -np.expm1(-REACTION_ERROR_RATE * DT)]
+        error = cars[self.rng.random(cars.size) < -np.expm1(-REACTION_ERROR_RATE * DT)]
         self.reaction_until[error] = self.time + np.clip(closing_time[error] + 0.15, 0.35, 1.3)
         return self.reaction_until > self.time
 
@@ -1012,7 +1015,7 @@ class Simulation:
         self.speed[arrivals] = 0.0
         self.pit_fresh_tires[arrivals] = ((self.tire_wear[arrivals] > 0.42) |
                                           (self.problem[arrivals] == Problem.PUNCTURE))
-        crew = np.clip(self.pit_rng.normal(0.0, 0.5, size=np.count_nonzero(arrivals)), -0.8, 2.0)
+        crew = np.clip(self.rng.normal(0.0, 0.8, size=np.count_nonzero(arrivals)), -0.8, 2.0)
         service = (FUEL_SERVICE_SECONDS * (1 - self.fuel_frac[arrivals])
                    + TIRE_SERVICE_SECONDS * self.pit_fresh_tires[arrivals]
                    + REPAIR_SECONDS * self.repair[arrivals] + crew)
@@ -1085,6 +1088,10 @@ class Simulation:
         self._pace_modes(traffic_gaps, race, curve, dirty_air, yellow)
         grip = lateral * inertia**0.45 * tire * dirty_air * self.damage_grip * PACE_GRIP[self.pace_mode]
         pace_wave = 1.0 + 0.003 * np.sin(self.progress * 2 * np.pi / (0.71 * TRACK_LENGTH) + self.driver_style[:, 3])
+        reference_lap = np.where(self.is_gt3, 238.0, 208.0)
+        lap_pace = reference_lap / (reference_lap + self.lap_jitter)
+        pace_wave *= lap_pace
+        top *= lap_pace
         elapsed_in_sector = y - STARTS[segment]
         entry_margin = np.maximum(0, 1 - elapsed_in_sector / 65)
         pace = self.pace[np.arange(len(y)), segment] * pace_wave * (1 - (1 - ENTRY_PACE[segment]) * entry_margin)
@@ -1173,7 +1180,11 @@ class Simulation:
         reset_power = np.where(self.problem == Problem.HYBRID_RESET, 0.75, 1.0)
         power = (acceleration * mass * launch * PACE_POWER[self.pace_mode] * reset_power
                  * (1 - (speed / free_speed)**2))
+        reacting = (self.grid_car & (self.progress < GRID_LANE_HOLD)
+                    & (self.time < self.timed_from + self.launch_delay))
+        power[reacting] = 0.0
         self.throttle = np.clip((target - speed) / np.maximum(power * DT, 0.10), 0, 1)
+        self.throttle[reacting] = 0.0
         self.throttle[self.retired | spinning] = 0.0
         change = np.clip(target - speed, -braking * DT, np.maximum(0, power) * DT)
         # Leaving a tow takes away power advantage, not the driver's momentum.
@@ -1256,6 +1267,7 @@ class Simulation:
             self.last_lap[crossed] = elapsed - self.lap_times[crossed]
             self.lap_times[crossed] = elapsed
             self.laps[crossed] = completed[crossed]
+            self.lap_jitter[crossed] = self.rng.normal(0.0, 0.15, np.count_nonzero(crossed))
 
     def snapshot(self) -> dict:
         """Return metrics and fleet data with each class ordered by race progress."""
@@ -1295,7 +1307,7 @@ class Simulation:
                                            else max(0.0, float(self.no_collision_until[i] - self.time))),
                 })
         return {
-            "time": self.time, "generation": self.generation, "hypercars": self.hypercars,
+            "time": self.time, "seed": self.active_seed, "generation": self.generation, "hypercars": self.hypercars,
             "stint_speed": self.stint_speed,
             "leader_id": self.entries[live[0]].id if live.size else None,
             "crashes_enabled": self.crashes_enabled, "problems_enabled": self.problems_enabled,
