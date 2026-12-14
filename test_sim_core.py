@@ -6,8 +6,9 @@ import numpy as np
 
 from sim_core import (
     BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, DT, LANE_LIMIT, LOOKAHEAD,
-    MAX_LAT_RATE, MIN_HEADWAY, TRACK_LENGTH, TRACTION_SCRUB, Simulation,
-    apex_scalar, braking_target, lateral_overlap, mass_scalar, sector_at,
+    MAX_LAT_RATE, MIN_HEADWAY, PIT_ENTRY, PIT_EXIT, PIT_LIMIT, PIT_SPEED_LINE, TRACK_LENGTH,
+    TRACTION_SCRUB, TIRE_SERVICE_SECONDS, PitPhase, Simulation, apex_scalar, braking_target,
+    lateral_overlap, mass_scalar, sector_at, thermal_grip, tire_scalar, wear_grip,
 )
 
 
@@ -182,7 +183,7 @@ class SimulationTests(unittest.TestCase):
         sim.progress[0] = 12200
         sim.x[0] = start_x = sector_at(sim.progress[0])[1]
         sim.speed[0] = 90
-        braking = sim.parameters[0, 2] * mass_scalar(sim.progress[0] - sim.start[0])
+        braking = sim.parameters[0, 2] * mass_scalar(sim.fuel_frac[0]) * tire_scalar(88, 0)
         sim.step()
         self.assertAlmostEqual(sim.x[0], start_x - MAX_LAT_RATE * DT)
         self.assertAlmostEqual(sim.target_x[0], start_x - 1)
@@ -199,6 +200,90 @@ class SimulationTests(unittest.TestCase):
         sim.step()
         self.assertEqual(sim.warnings[0], 1)
         self.assertEqual(sim.target_x[0], -1.5)
+
+    def test_soft_grip_and_stint_speed(self):
+        np.testing.assert_allclose(thermal_grip([45, 65, 85, 102, 107, 112, 120]),
+                                   [0.86, 0.93, 1.0, 1.0, 0.955, 0.91, 0.91])
+        self.assertAlmostEqual(tire_scalar(88, 0), 1.035)
+        self.assertAlmostEqual(wear_grip(1), 1 - 0.14 - 0.28 * 0.28**2)
+        self.assertEqual(wear_grip(3), 0.35)
+        normal = Simulation(1, 1)
+        fast = Simulation(1, 1, stint_speed=4)
+        for race in (normal, fast):
+            race.speed[:] = 50
+            race._update_stints(np.array([2.5, 2.5]), np.array([True, False]),
+                                np.array([100.0, np.inf]), np.array([26.0, 19.0]))
+        np.testing.assert_allclose(1 - fast.fuel_frac, 4 * (1 - normal.fuel_frac))
+        np.testing.assert_allclose(fast.tire_wear, 4 * normal.tire_wear)
+        np.testing.assert_array_equal(fast.tire_temp, normal.tire_temp)
+        self.assertGreater(normal.tire_temp[0], 88)
+        self.assertLess(normal.tire_temp[1], 88)
+        self.assertGreater(normal.tire_wear[0], normal.tire_wear[1])
+
+    def test_stall_assignments_and_undercut_thresholds(self):
+        full = Simulation(24, 30)
+        self.assertEqual(len(set(full.pit_box)), 54)
+        np.testing.assert_array_equal(full.pit_box[:33], np.arange(40, 361, 10))
+        sim = Simulation(4, 0)
+        sim.progress[:] = [500, 600, 700, 800]
+        sim.fuel_frac[:] = [0.19, 0.19, 1.0, 0.05]
+        sim.tire_wear[2] = 0.75
+        sim.traffic_mem[:] = [0.51, 0.50, 0.80, 0.0]
+        sim.step()
+        np.testing.assert_array_equal(sim.pit_armed, [True, False, True, True])
+        sim.traffic_mem[:] = 0
+        sim.step()
+        self.assertTrue(sim.pit_armed[0])
+
+    def test_pit_limiter_sequential_service_and_cold_out_lap(self):
+        totals = []
+        for wear in (0.35, 0.60):
+            sim = Simulation(1, 0, seed=42)
+            sim.progress[0] = PIT_ENTRY - 1
+            sim.speed[0] = sim.integrated_speed[0] = 67
+            sim.fuel_frac[0], sim.traffic_mem[0], sim.tire_wear[0] = 0.12, 0.80, wear
+            seen = set()
+            for _ in range(round(100 / DT)):
+                sim.step()
+                phase = sim.pit_phase[0]
+                y = sim.progress[0] % TRACK_LENGTH
+                if phase in (PitPhase.TO_BOX, PitPhase.EXIT, PitPhase.MERGE):
+                    self.assertLessEqual(sim.speed[0], PIT_LIMIT)
+                if phase == PitPhase.TO_BOX and phase not in seen:
+                    self.assertEqual(y, PIT_SPEED_LINE)
+                if phase == PitPhase.SERVICE:
+                    self.assertEqual(y, sim.pit_box[0])
+                    self.assertEqual(sim.speed[0], 0)
+                    self.assertLess(sim.fuel_frac[0], 0.12)
+                    self.assertTrue(sim.tire_wear[0] >= wear)
+                    if phase not in seen:
+                        totals.append(sim.pit_total[0])
+                if phase == PitPhase.EXIT and phase not in seen:
+                    self.assertGreater(sim.fuel_frac[0], 0.999)
+                    if wear > 0.42:
+                        self.assertAlmostEqual(sim.tire_temp[0], 45, places=3)
+                        self.assertLess(sim.tire_wear[0], 0.001)
+                    else:
+                        self.assertGreater(sim.tire_temp[0], 80)
+                        self.assertGreater(sim.tire_wear[0], wear)
+                if phase == PitPhase.MERGE and phase not in seen:
+                    self.assertEqual(y, PIT_EXIT)
+                seen.add(phase)
+                if phase == PitPhase.RACE and sim.pit_stops[0] == 1:
+                    break
+            self.assertIn(PitPhase.MERGE, seen)
+            self.assertEqual(sim.pit_phase[0], PitPhase.RACE)
+            self.assertEqual(sim.pit_stops[0], 1)
+        self.assertAlmostEqual(totals[1] - totals[0], TIRE_SERVICE_SECONDS)
+
+    def test_pit_release_waits_for_gap(self):
+        sim = Simulation(2, 0)
+        sim.progress[:] = TRACK_LENGTH + np.array([40, 36])
+        sim.pit_phase[:] = [PitPhase.WAIT, PitPhase.TO_BOX]
+        sim._prepare_pits(np.array([40, 36]), np.array([[np.inf, TRACK_LENGTH - 4], [4, np.inf]]))
+        self.assertEqual(sim.pit_phase[0], PitPhase.WAIT)
+        sim._prepare_pits(np.array([40, 20]), np.array([[np.inf, TRACK_LENGTH - 20], [20, np.inf]]))
+        self.assertEqual(sim.pit_phase[0], PitPhase.EXIT)
 
 
 if __name__ == "__main__":

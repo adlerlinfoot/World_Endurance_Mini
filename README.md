@@ -17,6 +17,14 @@ The race opens in a double-file rolling formation at start/finish. Pole is on th
 
 The zoomed view beside the map follows the overall race leader and shows its speed, lap and nearby traffic. The gap chart shows the last 90 simulation seconds. Gap spread is the population standard deviation of the gaps between consecutive Hypercars in race order. P1–P2 is the longitudinal distance between the first two Hypercars. Both values are in metres and use unwrapped race progress. Average lap time covers complete Hypercar laps from one start/finish crossing to the next.
 
+## Pit lane and Soft stints
+
+The cyan pit road runs from 13,280 m through start/finish to 420 m, with the 60 km/h limit enforced from 13,550 m. Cars stop in their assigned box and refuel before any tire change. The first 33 stalls are spaced 10 m apart. Larger grids use additional boxes between those stalls within the same 40–360 m window. Stalled cars wait for a gap before rejoining pit traffic. [FIA WEC sporting regulations](https://www.fia.com/system/files/documents/2026_fia_world_endurance_championship_sporting_regulations_clean_v1.2wmsc.pdf#page=39)
+
+All cars start on 88°C Softs in dry 24°C conditions. Corner load heats the tires, straights cool them, and sustained high lateral load adds wear. Stops above 42% wear add 10.5 seconds for fresh 45°C Softs. Fuel use is calibrated to 13.5 laps for Hypercar and 15.5 laps for LMGT3. The AI uses a 45-second traffic memory to decide whether to undercut or extend a stint. The leaderboard shows temperature, grip, fuel and completed pit stops.
+
+Use **4× Accelerated** to multiply fuel use and wear while keeping the physics clock, pit countdown and thermal rates at their normal scale. Combine it with **10×** simulation speed for a shorter wall-clock test.
+
 ## Run headlessly
 
 ```python
@@ -41,13 +49,13 @@ Run the headless regression suite with `python -m unittest -v`.
 
 ## Pace calibration
 
-The AI targets 85.5% of the grip-limited corner speed for Hypercar and 94% for LMGT3. In the Porsche Curves those targets are 95.8% and 93.7%, yielding about 265 km/h and 216 km/h. These margins tune race pace while the class grip values govern actual traction. Seed 42 gives the following start/finish times.
+The AI targets 85.5% of the reference grip-limited corner speed for Hypercar and 94% for LMGT3. In the Porsche Curves those targets are 95.8% and 93.7%, yielding about 265 km/h and 215 km/h. Temperature and wear affect the actual traction and braking available on each lap. Seed 42 at 1× stint speed gives the following start/finish times.
 
 | Headless grid | First lap | Second lap | Traction overshoots |
 | --- | ---: | ---: | ---: |
-| `Simulation(1, 0, seed=42)` | 3:27.833 | 3:26.920 | 0 |
-| `Simulation(0, 1, seed=42)` | 3:58.546 | 3:57.489 | 0 |
-| `Simulation(12, 0, seed=42)` | 3:27.833–3:31.657 | 3:26.920–3:28.477 | 0 |
+| `Simulation(1, 0, seed=42)` | 3:28.260 | 3:27.295 | 0 |
+| `Simulation(0, 1, seed=42)` | 3:59.054 | 3:58.041 | 0 |
+| `Simulation(12, 0, seed=42)` | 3:28.260–3:32.339 | 3:27.295–3:28.587 | 0 |
 
 The solo runs isolate clean air. In a full Hypercar grid, launch traffic spreads out the first laps. [FIA WEC 2025 Le Mans race classification](https://www.fiawec.com/en/race/summary/4933)
 

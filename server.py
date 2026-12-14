@@ -11,8 +11,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from sim_core import (
-    CAR_LENGTH, CAR_SCALE, CAR_WIDTH, DT, LANE_LIMIT, LANE_WIDTH, MIN_HEADWAY,
-    ON_TRACK_LIMIT, SEGMENTS, TRACK_LENGTH, WAKE_LATERAL_RANGE, WAKE_LENGTH, Simulation,
+    AMBIENT_TEMP, CAR_LENGTH, CAR_SCALE, CAR_WIDTH, DT, LANE_LIMIT, LANE_WIDTH, MIN_HEADWAY,
+    ON_TRACK_LIMIT, PIT_BOX_X, PIT_ENTRY, PIT_EXIT, PIT_LIMIT, PIT_MERGE_X, PIT_SPEED_LINE, PIT_X,
+    SEGMENTS, TIRE_SERVICE_SECONDS, TRACK_LENGTH, WAKE_LATERAL_RANGE, WAKE_LENGTH, Simulation,
 )
 
 FRAME_INTERVAL = 1 / 30
@@ -28,6 +29,7 @@ class Configure(Command):
     hypercars: Annotated[int, Field(ge=2, le=24)] | None = None
     gt3: Annotated[int, Field(ge=0, le=30)] | None = None
     speed: Literal[1, 2, 5, 10] | None = None
+    stint_speed: Literal[1, 4] | None = None
 
 
 class Pause(Command):
@@ -53,6 +55,12 @@ TRACK = {
     "lane_width": LANE_WIDTH,
     "wake": WAKE_LENGTH,
     "wake_lateral_range": WAKE_LATERAL_RANGE,
+    "ambient_temp": AMBIENT_TEMP,
+    "pit": {
+        "entry": PIT_ENTRY, "speed_line": PIT_SPEED_LINE, "exit": PIT_EXIT,
+        "x": PIT_X, "box_x": PIT_BOX_X, "merge_x": PIT_MERGE_X,
+        "limit": PIT_LIMIT, "tire_service": TIRE_SERVICE_SECONDS,
+    },
     "segments": [
         {"name": s.name, "start": s.start, "end": s.end, "kind": s.kind,
          "radius": s.radius if s.kind == "CORNER" else None, "direction": s.direction}
@@ -87,6 +95,8 @@ class Race:
                 self.sim.set_gt3_count(message.gt3)
             if message.speed is not None:
                 self.speed = message.speed
+            if message.stint_speed is not None:
+                self.sim.set_stint_speed(message.stint_speed)
         elif isinstance(message, Pause):
             self.paused = message.paused
         else:
