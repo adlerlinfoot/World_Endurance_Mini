@@ -55,6 +55,21 @@
   .swatch { width: 12px; height: 3px; background: var(--swatch); border-radius: 3px; }
   .swatch.dashed { height: 0; border-top: 2px dashed var(--swatch); background: none; border-radius: 0; }
   .canvas-wrap { position: relative; background: var(--field); }
+  .map-views { display: grid; grid-template-columns: minmax(0, 1fr) minmax(205px, 27%); }
+  .leader-camera {
+    display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0;
+    border-left: 1px solid var(--border);
+  }
+  .camera-header, .camera-stats { padding: 10px 13px; }
+  .camera-header { border-bottom: 1px solid var(--border); }
+  .camera-title, .camera-stats { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .camera-title h3 { margin: 0; font-size: .82rem; }
+  .camera-position { color: var(--lime); font-size: .75rem; font-weight: 700; }
+  #leader-car { margin-top: 5px; color: var(--muted); font-size: .75rem; }
+  .camera-window { position: relative; min-height: 0; background: var(--field); }
+  #leader-view { position: absolute; inset: 0; height: 100%; }
+  .camera-stats { border-top: 1px solid var(--border); color: var(--muted); font-size: .72rem; }
+  #leader-speed { color: var(--ink); font-size: .9rem; }
   .map-credit { position: absolute; right: 9px; bottom: 6px; font-size: .65rem; color: var(--muted); }
   canvas { display: block; width: 100%; }
   #map { height: clamp(350px, 34vw, 470px); }
@@ -113,6 +128,11 @@
     .leaderboard-panel { grid-column: 1 / -1; }
     #map { height: clamp(275px, 65vw, 460px); }
   }
+  @media (max-width: 650px) {
+    .map-views { grid-template-columns: minmax(0, 1fr); }
+    .leader-camera { border-left: 0; border-top: 1px solid var(--border); }
+    .camera-window { min-height: 215px; }
+  }
   @media (max-width: 450px) {
     .sidebar { grid-template-columns: minmax(0, 1fr); }
     .panel-head { flex-wrap: wrap; }
@@ -144,10 +164,24 @@
             <span><i class="swatch" style="--swatch:#f57558"></i>Porsche Curves</span>
           </div>
         </div>
-        <div class="canvas-wrap">
-          <canvas id="map" aria-label="Circuit de la Sarthe map with Hypercar and LMGT3 positions"></canvas>
-          <a class="map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
-          <div class="tooltip" id="map-tip"></div>
+        <div class="map-views">
+          <div class="canvas-wrap">
+            <canvas id="map" aria-label="Circuit de la Sarthe map with Hypercar and LMGT3 positions"></canvas>
+            <a class="map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
+            <div class="tooltip" id="map-tip"></div>
+          </div>
+          <section class="leader-camera" aria-labelledby="leader-heading">
+            <header class="camera-header">
+              <div class="camera-title"><h3 id="leader-heading">Race leader</h3><span class="mono camera-position">P1</span></div>
+              <p id="leader-car">Waiting for race data</p>
+            </header>
+            <div class="camera-window">
+              <canvas id="leader-view" aria-label="Zoomed map following the race leader and nearby cars"></canvas>
+            </div>
+            <footer class="camera-stats mono">
+              <span><strong id="leader-speed">—</strong> km/h</span><span id="leader-lap">Lap —</span>
+            </footer>
+          </section>
         </div>
       </section>
       <section class="panel" aria-labelledby="strip-heading">
@@ -293,7 +327,7 @@ function connect() {
     }
     state = data;
     receivedAt = performance.now();
-    frames.push({ at: receivedAt, cars: new Map(data.cars.map(car => [car.id, car])) });
+    frames.push({ at: receivedAt, leader: data.leader_id, cars: new Map(data.cars.map(car => [car.id, car])) });
     // Bound the buffer even while requestAnimationFrame is paused in a hidden tab.
     if (frames.length > 12) frames.shift();
     if (!history.length || data.time >= history.at(-1).time + 0.5) {
@@ -562,7 +596,7 @@ function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(angle);
-  ctx.scale(lengthScale, widthScale);
+  ctx.scale(0.5 * lengthScale, widthScale);
   ctx.fillStyle = "#090c10";
   ctx.fillRect(-5.4, -3.7, 10.4, 7.4);
   if (car.class === "HY") {
@@ -629,27 +663,7 @@ function mapPosition(distance, lane) {
   return [x - Math.sin(heading) * offset, y + Math.cos(heading) * offset, heading];
 }
 
-function drawMap(cars) {
-  const [ctx, w, h] = surface($("map"));
-  const glow = ctx.createRadialGradient(w * 0.53, h * 0.46, 8, w * 0.53, h * 0.46, w * 0.65);
-  glow.addColorStop(0, "#1a2532");
-  glow.addColorStop(1, "#10161e");
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, w, h);
-  ctx.strokeStyle = "#9db6d213";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let x = 18.5; x < w; x += 28) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
-  for (let y = 18.5; y < h; y += 28) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
-  ctx.stroke();
-  if (!track) return;
-
-  mapScale = Math.min((w - 34) / MAP_UNITS, (h - 28) / (MAP_UNITS * 0.57));
-  mapX = (w - MAP_UNITS * mapScale) / 2;
-  mapY = (h - MAP_UNITS * mapScale) / 2;
-  ctx.save();
-  ctx.translate(mapX, mapY);
-  ctx.scale(mapScale, mapScale);
+function drawCircuit(ctx) {
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   // Draw the loop as one path for uninterrupted circuit edges.
@@ -686,6 +700,38 @@ function drawMap(cars) {
     }
   }
   ctx.restore();
+}
+
+function leaderRing(ctx, x, y, scale, radius) {
+  ctx.beginPath();
+  ctx.arc(x, y, radius / scale, 0, 2 * Math.PI);
+  ctx.strokeStyle = colors.lime;
+  ctx.lineWidth = 1.25 / scale;
+  ctx.stroke();
+}
+
+function drawMap(cars, leader) {
+  const [ctx, w, h] = surface($("map"));
+  const glow = ctx.createRadialGradient(w * 0.53, h * 0.46, 8, w * 0.53, h * 0.46, w * 0.65);
+  glow.addColorStop(0, "#1a2532");
+  glow.addColorStop(1, "#10161e");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = "#9db6d213";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 18.5; x < w; x += 28) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
+  for (let y = 18.5; y < h; y += 28) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
+  ctx.stroke();
+  if (!track) return;
+
+  mapScale = Math.min((w - 34) / MAP_UNITS, (h - 28) / (MAP_UNITS * 0.57));
+  mapX = (w - MAP_UNITS * mapScale) / 2;
+  mapY = (h - MAP_UNITS * mapScale) / 2;
+  ctx.save();
+  ctx.translate(mapX, mapY);
+  ctx.scale(mapScale, mapScale);
+  drawCircuit(ctx);
   ctx.font = mono(Math.max(11, 8 / mapScale));
   ctx.textBaseline = "middle";
   for (const [x, y, text, alignment = "left"] of labelAnchors) {
@@ -708,6 +754,44 @@ function drawMap(cars) {
   for (const car of cars.filter(focused)) {
     drawClearance(ctx, car, (distance, lane) => mapPosition(distance, lane).slice(0, 2), 0.7);
   }
+  if (leader) {
+    const [x, y] = mapPosition(leader.visualY, leader.x);
+    leaderRing(ctx, x, y, mapScale, 5);
+  }
+  ctx.restore();
+}
+
+function drawLeaderCamera(cars, leader) {
+  const [ctx, w, h] = surface($("leader-view"));
+  const fields = {
+    "leader-car": leader ? `#${leader.number} ${leader.model}` : "Waiting for race data",
+    "leader-speed": leader ? (leader.v * 3.6).toFixed(0) : "—",
+    "leader-lap": leader ? `Lap ${leader.laps + 1}` : "Lap —",
+  };
+  for (const [id, value] of Object.entries(fields)) {
+    if ($(id).textContent !== value) $(id).textContent = value;
+  }
+  if (!leader || w <= 0 || h <= 0) return;
+
+  // Keep the overview's orientation and pan the crop around the leader.
+  const [leadX, leadY, heading] = mapPosition(leader.visualY, leader.x);
+  const zoom = Math.min(w, h) / 19;
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-leadX, -leadY);
+  drawCircuit(ctx);
+
+  const nearbySize = 1.65 * track.car_scale / zoom;
+  for (const car of cars) {
+    if (car.id === leader.id) continue;
+    const [x, y, angle] = mapPosition(car.visualY, car.x);
+    if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
+    sprite(ctx, car, x, y, angle, nearbySize, nearbySize * 0.63);
+  }
+  const leadSize = 2.8 * track.car_scale / zoom;
+  sprite(ctx, leader, leadX, leadY, heading, leadSize, leadSize * 0.63);
+  leaderRing(ctx, leadX, leadY, zoom, 12);
   ctx.restore();
 }
 
@@ -912,25 +996,29 @@ $("map").onclick = event => {
   if (car) selectCar(car.id);
 };
 
-function interpolatedCars(now) {
-  if (!state || !track || !frames.length) return [];
+function interpolatedFrame(now) {
+  if (!state || !track || !frames.length) return { cars: [], leader: null };
   const target = now - RENDER_DELAY;
   while (frames.length > 2 && frames[1].at <= target) frames.shift();
   const from = frames[0], to = frames[1] ?? from;
   const blend = from === to ? 1 : clamp((target - from.at) / (to.at - from.at), 0, 1);
-  return Array.from(to.cars.values(), car => {
+  const sample = blend < 1 ? from : to;
+  const cars = Array.from(sample.cars.values(), car => {
     const old = from.cars.get(car.id) ?? car;
-    const offset = wrap(car.y - old.y, track.length);
+    const next = to.cars.get(car.id) ?? car;
+    const offset = wrap(next.y - old.y, track.length);
     return {
-      ...(blend < 1 ? old : car),
-      visualY: offset > track.length / 2 ? car.y : wrap(old.y + offset * blend, track.length),
+      ...car,
+      visualY: offset > track.length / 2 ? next.y : wrap(old.y + offset * blend, track.length),
     };
   });
+  return { cars, leader: cars.find(car => car.id === sample.leader) };
 }
 
 function render(now) {
-  const cars = interpolatedCars(now);
-  drawMap(cars);
+  const { cars, leader } = interpolatedFrame(now);
+  drawMap(cars, leader);
+  drawLeaderCamera(cars, leader);
   drawStrip(cars);
   drawChart();
   requestAnimationFrame(render);

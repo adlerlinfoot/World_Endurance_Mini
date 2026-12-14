@@ -158,7 +158,15 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(mixed["time"], control["time"])
         self.assertEqual(mixed["cars"][:12], control["cars"])
         self.assertEqual(mixed["gt3"], 20)
+        self.assertEqual(mixed["leader_id"], control["leader_id"])
         self.assert_headway(sim)
+
+    def test_overall_leader_follows_race_progress_across_the_finish_line(self):
+        sim = Simulation(2, 1)
+        sim.progress[:] = [TRACK_LENGTH + 3, TRACK_LENGTH - 1, TRACK_LENGTH + 5]
+        self.assertEqual(sim.snapshot()["leader_id"], "GT3-1")
+        sim.progress[0] += 4
+        self.assertEqual(sim.snapshot()["leader_id"], "HY-1")
 
     def test_seeded_replay(self):
         one = Simulation(seed=11)

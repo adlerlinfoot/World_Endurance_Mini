@@ -307,13 +307,12 @@ class Simulation:
     def _inject_gt3(self, count):
         field = self.progress[:self.hypercars] if self.hypercars else self.progress
         leader = float(np.max(field)) if field.size else 0.0
-        anchor = np.max(self.progress[self.hypercars:], initial=-inf) if self.gt3 else leader + TRACK_LENGTH
+        anchor = min(leader, np.max(self.progress[self.hypercars:])) if self.gt3 else leader
         # A small packet ahead of the leader makes the first catch observable.
-        # Spread the rest around the lap; try forward alternatives if occupied.
+        # Its physical position may be ahead, while its race progress is behind.
         for slot in range(self.gt3, count):
             offset = 116 + slot * 38 if slot < 5 else 530 + (slot - 5) * 507
             progress = leader + offset
-            progress = anchor - (anchor - progress) % TRACK_LENGTH
             while True:
                 _, x = sector_at(progress)
                 separation = (self.progress - progress) % TRACK_LENGTH
@@ -321,6 +320,7 @@ class Simulation:
                 if not np.any(occupied & ((separation < 24) | (separation > TRACK_LENGTH - 24))):
                     break
                 progress += 27.0
+            progress = anchor - (anchor - progress) % TRACK_LENGTH
             self._add_car("GT3", slot, progress)
 
     def _wake(self, gaps):
@@ -523,6 +523,7 @@ class Simulation:
                 })
         return {
             "time": self.time, "generation": self.generation, "hypercars": self.hypercars,
+            "leader_id": self.entries[int(np.argmax(self.progress))].id if self.entries else None,
             "gt3": self.gt3, "gap_std": float(np.std(gaps)) if gaps.size else 0.0,
             "p1_p2_gap": float(gaps[0]) if gaps.size else 0.0,
             "avg_hy_lap": float(np.sum(self.lap_times[:self.hypercars]) / laps) if laps else None,
