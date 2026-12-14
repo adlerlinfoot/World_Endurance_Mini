@@ -40,9 +40,10 @@ PORSCHE_START = 12150
 PIT_ENTRY = 13280.0
 PIT_SPEED_LINE = 13550.0
 PIT_EXIT = 420.0
-PIT_X = -1.6
-PIT_BOX_X = -2.0
-PIT_MERGE_X = -1.0
+# Positive lateral offsets put the pit facilities inside the clockwise circuit.
+PIT_X = 1.6
+PIT_BOX_X = 2.0
+PIT_MERGE_X = 1.0
 PIT_LIMIT = 16.67
 PIT_STALLS = (*range(40, 361, 10), *range(45, 360, 10))
 FUEL_SERVICE_SECONDS = 28.0
