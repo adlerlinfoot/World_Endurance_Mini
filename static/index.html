@@ -818,16 +818,17 @@ function mapPosition(distance, lane, view) {
 
 function pitGeometry(view) {
   const { entry, speed_line, exit, x, merge_x } = track.pit;
-  const taper = track.length + exit - 60;
-  const end = track.length + exit + 5;
+  const end = track.length + exit;
+  const taper = end - 60;
+  const edgeLane = view.roadWidth / (2 * view.laneWidth);
   const [ax, ay, ah] = mapPosition(entry, merge_x, view);
   // From the speed line through the stalls, use the pit straight's own normal.
   const [sx, sy, heading] = mapPosition(speed_line, x, view);
   const [tx, ty] = mapPosition(taper, x, view);
-  const [ex, ey, eh] = mapPosition(end, merge_x, view);
+  const [ex, ey, eh] = mapPosition(end, edgeLane, view);
   const straightHeading = Math.atan2(ty - sy, tx - sx);
   return {
-    entry, speedLine: speed_line, taper, end,
+    entry, speedLine: speed_line, taper, end, edgeLane,
     approach: directedCurve([ax, ay], [sx, sy], ah, straightHeading),
     straight: [[sx, sy], [tx, ty]],
     merge: directedCurve([tx, ty], [ex, ey], straightHeading, eh),
@@ -842,10 +843,16 @@ const smoothStep = t => {
 function mapCarPosition(car, view, distance = car.visualY, lateral = car.x) {
   const road = mapPosition(distance, lateral, view);
   if (car.pit_phase === "race") return road;
-  const { entry, speedLine, taper, end, approach, straight, merge } = view.pit;
-  const { x: pitX, merge_x: mergeX, exit } = track.pit;
+  const { entry, speedLine, taper, end, edgeLane, approach, straight, merge } = view.pit;
+  const { x: pitX, merge_x: mergeX } = track.pit;
   const station = entry + wrap(distance - entry, track.length);
-  if (station > end) return road;
+  if (station > end) {
+    if (car.pit_phase !== "merge" && car.pit_phase !== "exit") return road;
+    // End the painted lane at the asphalt edge. The cars then steer from
+    // that edge onto the inside lane at the rate set by the simulation.
+    const remaining = clamp((car.x - mergeX) / (pitX - mergeX), 0, 1);
+    return mapPosition(distance, lateral + (edgeLane - pitX) * remaining, view);
+  }
 
   let point, heading, weight = 1, lane = pitX;
   if (station < speedLine) {
@@ -866,8 +873,6 @@ function mapCarPosition(car, view, distance = car.visualY, lateral = car.x) {
     const t = (station - taper) / (end - taper);
     point = cubicPoint(merge, t);
     heading = cubicHeading(merge, t);
-    lane = mix(pitX, mergeX, smoothStep((station - track.length - exit) / 5));
-    weight = 1 - smoothStep((station - track.length - exit) / 5);
   }
   const offset = (lateral - lane) * view.laneWidth / view.scale;
   const turn = Math.atan2(Math.sin(heading - road[2]), Math.cos(heading - road[2]));
@@ -1100,18 +1105,14 @@ function drawLeaderCamera(cars, leader) {
   drawCircuit(ctx, view);
   drawSlipstream(ctx, cars, view);
 
-  const nearbySize = 1.65 * track.car_scale / zoom;
+  const spriteSize = 0.13 * track.car_scale * view.laneWidth / zoom;
   for (const car of cars) {
-    if (car.id === leader.id) continue;
-    const [x, y, tangent, pixelsPerMeter] = mapCarPosition(car, view);
+    const [x, y, heading, speedScale] = car.id === leader.id
+      ? [leadX, leadY, tangent, pixelsPerMeter] : mapCarPosition(car, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
-    sprite(ctx, car, x, y, carHeading(car, tangent, pixelsPerMeter, view), nearbySize, nearbySize * 0.63);
+    sprite(ctx, car, x, y, carHeading(car, heading, speedScale, view), spriteSize, spriteSize * 0.63);
     drawServiceRing(ctx, car, x, y, zoom, 8);
   }
-  const leadSize = 2.8 * track.car_scale / zoom;
-  sprite(ctx, leader, leadX, leadY, carHeading(leader, tangent, pixelsPerMeter, view), leadSize, leadSize * 0.63);
-  leaderRing(ctx, leadX, leadY, zoom, 12);
-  drawServiceRing(ctx, leader, leadX, leadY, zoom, 16);
   ctx.restore();
 }
 

@@ -6,7 +6,8 @@ import numpy as np
 
 from sim_core import (
     BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, DT, LANE_LIMIT, LOOKAHEAD,
-    MAX_LAT_RATE, MIN_HEADWAY, ON_TRACK_LIMIT, PIT_ENTRY, PIT_EXIT, PIT_LIMIT, PIT_SPEED_LINE,
+    MAX_LAT_RATE, MIN_HEADWAY, ON_TRACK_LIMIT, PIT_ENTRY, PIT_EXIT, PIT_EXIT_HOLD, PIT_LIMIT,
+    PIT_MERGE_X, PIT_SPEED_LINE,
     TRACK_LENGTH,
     TRACTION_SCRUB, TIRE_SERVICE_SECONDS, PitPhase, Simulation, apex_scalar, braking_target,
     lateral_overlap, mass_scalar, sector_at, thermal_grip, tire_scalar, wear_grip,
@@ -293,7 +294,14 @@ class SimulationTests(unittest.TestCase):
             self.assertIn(PitPhase.MERGE, seen)
             self.assertEqual(sim.pit_phase[0], PitPhase.RACE)
             self.assertEqual(sim.pit_stops[0], 1)
-            self.assertGreater(sim.x[0], 0)
+            self.assertEqual(sim.x[0], PIT_MERGE_X)
+            hold_end = TRACK_LENGTH + PIT_EXIT + PIT_EXIT_HOLD
+            while sim.progress[0] < hold_end:
+                sim.step()
+                self.assertEqual(sim.x[0], PIT_MERGE_X)
+            self.assertGreater(sim.speed[0], PIT_LIMIT)
+            sim.step()
+            self.assertLess(sim.x[0], PIT_MERGE_X)
         self.assertAlmostEqual(totals[1] - totals[0], TIRE_SERVICE_SECONDS)
 
     def test_pit_release_waits_for_gap(self):

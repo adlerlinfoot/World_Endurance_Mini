@@ -40,10 +40,11 @@ PORSCHE_START = 12150
 PIT_ENTRY = 13280.0
 PIT_SPEED_LINE = 13550.0
 PIT_EXIT = 420.0
+PIT_EXIT_HOLD = 60.0  # Stay on the inside edge after rejoining.
 # Positive lateral offsets put the pit facilities inside the clockwise circuit.
 PIT_X = 1.6
 PIT_BOX_X = 2.0
-PIT_MERGE_X = 1.0
+PIT_MERGE_X = ON_TRACK_LIMIT
 PIT_LIMIT = 16.67
 PIT_STALLS = (*range(40, 361, 10), *range(45, 360, 10))
 FUEL_SERVICE_SECONDS = 28.0
@@ -599,6 +600,7 @@ class Simulation:
         radius = RADII[segment]
         curve = IS_CORNER[segment] & race
         released = ~self.grid_car | (self.progress >= GRID_LANE_HOLD)
+        released &= (self.pit_stops == 0) | (self.progress >= self.pit_origin + PIT_EXIT + PIT_EXIT_HOLD)
         top, acceleration, braking, lateral = self.parameters.T
         tire = tire_scalar(self.tire_temp, self.tire_wear)
         mass = mass_scalar(self.fuel_frac)
