@@ -145,7 +145,7 @@
           </div>
         </div>
         <div class="canvas-wrap">
-          <canvas id="map" aria-label="North-up Circuit de la Sarthe map with Hypercar and LMGT3 positions"></canvas>
+          <canvas id="map" aria-label="Circuit de la Sarthe map with Hypercar and LMGT3 positions"></canvas>
           <a class="map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
           <div class="tooltip" id="map-tip"></div>
         </div>
@@ -472,19 +472,20 @@ const LE_MANS_WAYPOINTS = [
 const SEGMENT_WAYPOINTS = [0, 1, 22, 27, 32, 38, 39, 46, 49, 53, 61, 66, 71, 93, 102];
 const MAP_UNITS = 600;
 const labelAnchors = [
-  [0.571, 0.226, "MULSANNE STRAIGHT"],
-  [0.282, 0.160, "DUNLOP", "right"], [0.398, 0.045, "TERTRE ROUGE"],
-  [0.623, 0.378, "FORZA / DAYTONA"], [0.726, 0.671, "MICHELIN"],
-  [0.747, 0.910, "MULSANNE"], [0.450, 0.755, "INDIANAPOLIS"],
-  [0.348, 0.801, "ARNAGE", "right"], [0.280, 0.535, "PORSCHE CURVES", "right"],
-  [0.262, 0.337, "FORD", "right"], [0.261, 0.283, "START / FINISH", "right"],
+  [0.275, 0.376, "MULSANNE STRAIGHT", "center"],
+  [0.145, 0.722, "DUNLOP", "center"], [0.055, 0.458, "TERTRE ROUGE"],
+  [0.382, 0.348, "FORZA / DAYTONA", "center"], [0.665, 0.261, "MICHELIN", "center"],
+  [0.928, 0.238, "MULSANNE", "right"], [0.865, 0.585, "INDIANAPOLIS", "center"],
+  [0.790, 0.651, "ARNAGE", "center"], [0.525, 0.731, "PORSCHE CURVES", "center"],
+  [0.343, 0.747, "FORD", "center"], [0.272, 0.758, "START / FINISH", "right"],
 ];
 const mapSections = [];
 let centerline = [];
 let mapScale, mapX, mapY;
 
 function buildMap() {
-  const knots = LE_MANS_WAYPOINTS.map(point => point.map(value => value * MAP_UNITS));
+  // A 270° clockwise rotation about the center in canvas coordinates.
+  const knots = LE_MANS_WAYPOINTS.map(([x, y]) => [y * MAP_UNITS, (1 - x) * MAP_UNITS]);
   const get = i => knots[wrap(i, knots.length)];
   mapSections.length = 0;
   for (let section = 0; section < track.segments.length; section++) {
@@ -591,7 +592,7 @@ function drawMap(cars) {
   ctx.stroke();
   if (!track) return;
 
-  mapScale = Math.min((w - 16) / MAP_UNITS, (h - 14) / MAP_UNITS);
+  mapScale = Math.min((w - 34) / MAP_UNITS, (h - 28) / (MAP_UNITS * 0.57));
   mapX = (w - MAP_UNITS * mapScale) / 2;
   mapY = (h - MAP_UNITS * mapScale) / 2;
   ctx.save();
