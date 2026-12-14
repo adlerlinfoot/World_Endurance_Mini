@@ -43,7 +43,7 @@ Physics advances in fixed 0.05 s ticks independently of the 30 Hz WebSocket stre
 
 The strip shows five lateral guides from −2 to +2. The asphalt extends from −1.15 to +1.15 and the rest is runoff. Cars steer continuously at up to 2.2 lateral units per simulated second. The racing line uses cosine interpolation between each bend's turn-in, apex and exit points. The car's deviation from that line changes its effective radius, and both dashboard views draw the lateral position from the physics snapshot.
 
-Each car has a 3.6 × 1.5 m footprint. Cars whose centers are less than 0.72 lateral units apart normally keep at least 7 m of longitudinal headway, including during steering and across start/finish. With crashes enabled, swept contact is checked against a 6.4 m by 0.84 lateral-unit hitbox. Both map views draw fixed-size sprites scaled to the circuit geometry. A slower lead car within 28 m can trigger a pass on a straight. The car checks offsets −1, −0.5, 0, +0.5 and +1 for traffic within 10 m behind or 22 m ahead and less than 0.75 lateral units from that offset. Hover over or select a car to see its footprint, collision box and headway on the overview and diagnostic strip. A late pass or externally forced speed that exceeds available grip triggers an immediate 18% speed scrub and a rate-limited outward move, subject to clearance.
+Each car has a 3.6 × 1.5 m footprint. Cars whose centers are less than 0.72 lateral units apart normally keep at least 12.4 m of longitudinal headway, including during steering and across start/finish. With crashes enabled, swept contact is checked against an 11.8 m by 0.84 lateral-unit hitbox. Both map views draw fixed-size sprites at 23% of the asphalt width. A slower lead car within 28 m can trigger a pass on a straight. The car checks offsets −1, −0.5, 0, +0.5 and +1 for traffic within 13 m behind or 22 m ahead and less than 0.75 lateral units from that offset. Hover over or select a car to see its footprint, collision box and headway on the overview and diagnostic strip. A late pass or externally forced speed that exceeds available grip triggers an immediate 18% speed scrub and a rate-limited outward move, subject to clearance.
 
 Run the headless regression suite with `python -m unittest -v`.
 
@@ -65,7 +65,7 @@ The AI targets 83.3% of the reference grip-limited corner speed for Hypercar and
 | --- | ---: | ---: | ---: |
 | `Simulation(1, 0, seed=42)` | 3:28.017 | 3:27.028 | 0 |
 | `Simulation(0, 1, seed=42)` | 3:57.613 | 3:56.640 | 0 |
-| `Simulation(12, 0, seed=42)` | 3:27.227–3:36.105 | 3:26.359–3:28.639 | 0 |
+| `Simulation(12, 0, seed=42)` | 3:27.234–3:36.385 | 3:26.455–3:28.349 | 0 |
 
 The solo runs isolate clean air. In a full Hypercar grid, launch traffic spreads out the first laps. [FIA WEC 2025 Le Mans race classification](https://www.fiawec.com/en/race/summary/4933)
 

@@ -21,13 +21,13 @@ BALLAST_STEP_KG = 10.0
 MANUFACTURER_BALLAST_KG = {
     "Toyota": 30.0, "BMW": 20.0, "Ferrari": 15.0, "Cadillac": 10.0, "Alpine": 5.0,
 }
-MIN_HEADWAY = 7.0
-CRASH_LENGTH = 6.4
+MIN_HEADWAY = 12.4
+CRASH_LENGTH = 11.8
 CRASH_WIDTH = 0.84  # lateral lane units
 LATERAL_OVERLAP = 0.72
 PASS_CLEARANCE = 0.75
 PASS_RANGE = 28.0
-PASS_REAR_CLEARANCE = 10.0
+PASS_REAR_CLEARANCE = 13.0
 PASS_FORWARD_CLEARANCE = 22.0
 PASS_OFFSETS = np.array([-1.0, -0.5, 0.0, 0.5, 1.0])
 LANE_WIDTH = CAR_WIDTH / LATERAL_OVERLAP
@@ -1130,7 +1130,7 @@ class Simulation:
         advance = np.minimum(0.5 * (np.minimum(speed, speed_limit) + next_speed) * DT, pit_room)
         if self.crashes_enabled:
             # Resolve physical contact on the provisional trajectories before
-            # applying the conservative 7 m traffic envelope.
+            # applying the traffic clearance envelope.
             self._check_crashes(road_gaps, next_x, advance, next_speed, speed)
             if self.time < self.fcy_until:
                 speed_limit = np.minimum(speed_limit, FCY_SPEED)

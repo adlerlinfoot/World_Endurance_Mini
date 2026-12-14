@@ -7,7 +7,7 @@ import numpy as np
 
 from sim_core import (
     FCY_SPEED, PUNCTURE_SPEED, REPAIR_SECONDS, PaceMode, Problem,
-    BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, DT, LANE_LIMIT, LOOKAHEAD,
+    BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, CRASH_LENGTH, DT, LANE_LIMIT, LOOKAHEAD,
     MAX_LAT_RATE, MIN_HEADWAY, ON_TRACK_LIMIT, PIT_ENTRY, PIT_EXIT, PIT_EXIT_HOLD, PIT_LIMIT,
     PIT_MERGE_X, PIT_SPEED_LINE,
     SEGMENTS, TRACK_LENGTH,
@@ -88,7 +88,7 @@ class SimulationTests(unittest.TestCase):
 
     def test_straight_pass_avoids_a_neighbor_in_the_rear_clearance_window(self):
         sim = Simulation(3, 0)
-        sim.progress[:] = [500, 520, 491]
+        sim.progress[:] = [400, 420, 391]
         sim.x[:] = [0.0, 0.0, -1.0]
         sim.speed[:] = sim.integrated_speed[:] = [55, 35, 55]
         sim.step()
@@ -102,7 +102,7 @@ class SimulationTests(unittest.TestCase):
     def test_drivers_can_pass_on_either_side_and_export_actual_tow(self):
         for side in (-1, 1):
             sim = Simulation(2, 0)
-            sim.progress[:] = [500, 520]
+            sim.progress[:] = [400, 420]
             sim.x[:] = 0
             sim.speed[:] = sim.integrated_speed[:] = [55, 35]
             sim.driver_style[0, 1] = 0.6 * side
@@ -543,7 +543,7 @@ class RaceIncidentTests(unittest.TestCase):
                 self.assertGreater(sim.impact_until[0], sim.time)
 
     def test_larger_hitbox_catches_close_contact_across_start_finish(self):
-        for gap, lateral, expected in ((6.2, 0.78, True), (6.2, 1.17, False), (7.6, 0.78, False)):
+        for gap, lateral, expected in ((11.6, 0.78, True), (11.6, 1.17, False), (13.0, 0.78, False)):
             with self.subTest(gap=gap, lateral=lateral):
                 sim = Simulation(2, 0, crashes_enabled=True)
                 sim.progress[:] = [TRACK_LENGTH - 3, TRACK_LENGTH - 3 + gap]
@@ -554,8 +554,8 @@ class RaceIncidentTests(unittest.TestCase):
                 self.assertEqual([event["kind"] for event in sim.incidents], ["rub"] if expected else [])
 
     def test_swept_hitbox_checks_both_axes_at_the_same_time(self):
-        self.assertTrue(Simulation._contact(6.7, 0.90, -0.6, -0.14))
-        self.assertFalse(Simulation._contact(6.7, 0.80, -0.6, 0.20))
+        self.assertTrue(Simulation._contact(CRASH_LENGTH + 0.3, 0.90, -0.6, -0.14))
+        self.assertFalse(Simulation._contact(CRASH_LENGTH + 0.3, 0.80, -0.6, 0.20))
 
     def test_higher_impact_outcomes_spin_pileup_and_retirement(self):
         for roll, kind, fcy in ((0.0, "spin", 0), (0.55, "pileup", 25), (0.99, "fireball", 35)):

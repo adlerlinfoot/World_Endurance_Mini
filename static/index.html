@@ -966,11 +966,12 @@ function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
   ctx.restore();
 }
 
-function spriteScales() {
-  // Keep the same dimensions in map units throughout the race. Both cameras
-  // magnify them just as they magnify distances along the circuit.
-  const length = track.collision_length * 0.86 * roadStations.at(-1) / track.length;
-  return [length / 6.4, 0.58 * length / 7.4];
+function spriteScales(view) {
+  // Fixed footprint for each view. Keep a small margin inside the hitbox
+  // while drawing the body at 23% of the width of the asphalt ribbon.
+  const length = track.collision_length * 0.94 * roadStations.at(-1) / track.length;
+  const width = 0.23 * view.roadWidth / view.scale;
+  return [length / 6.4, width / 7.4];
 }
 
 function carFootprint(car) {
@@ -1376,7 +1377,7 @@ function drawMap(cars, leader) {
     ctx.fillText(text, anchor, clamp(y, (8 - mapY) / mapScale, (h - 20 - mapY) / mapScale));
   }
   mapHits.length = 0;
-  const [spriteSize, spriteWidth] = spriteScales();
+  const [spriteSize, spriteWidth] = spriteScales(view);
   for (const car of cars) {
     const [x, y, tangent] = mapCarPosition(car, view);
     drawSpinSmoke(ctx, car, x, y, tangent, view.scale);
@@ -1419,7 +1420,7 @@ function drawLeaderCamera(cars, leader) {
   drawSlipstream(ctx, cars, view);
   drawIncidentEffects(ctx, view);
 
-  const [spriteSize, spriteWidth] = spriteScales();
+  const [spriteSize, spriteWidth] = spriteScales(view);
   for (const car of cars) {
     const [x, y, tangent] = mapCarPosition(car, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
