@@ -70,6 +70,7 @@
   .swatch { width: 12px; height: 3px; background: var(--swatch); border-radius: 3px; }
   .swatch.dashed { height: 0; border-top: 2px dashed var(--swatch); background: none; border-radius: 0; }
   .map-key-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--swatch); }
+  .map-key-retired { color: #ff465c; font: 700 .9rem/1 system-ui, sans-serif; }
   .canvas-wrap { position: relative; background: var(--field); }
   .map-credit { position: absolute; right: 9px; bottom: 6px; font-size: .65rem; color: var(--muted); }
   .map-views { display: grid; grid-template-columns: minmax(0, 1fr) minmax(205px, 27%); }
@@ -252,6 +253,7 @@
             <span><i class="map-key-dot" style="--swatch:var(--hy)"></i>Hypercar</span>
             <span><i class="map-key-dot" style="--swatch:var(--gt3)"></i>LMGT3</span>
             <span><i class="swatch" style="--swatch:var(--blue)"></i>Pit lane</span>
+            <span><i class="map-key-retired" aria-hidden="true">×</i>DNF</span>
           </div>
         </div>
         <div class="map-views">
@@ -1085,6 +1087,24 @@ function carDot(ctx, car, x, y, scale, radius) {
   ctx.restore();
 }
 
+function drawRetirementX(ctx, x, y, scale) {
+  const half = 4.5 / scale;
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(x - half, y - half);
+  ctx.lineTo(x + half, y + half);
+  ctx.moveTo(x + half, y - half);
+  ctx.lineTo(x - half, y + half);
+  ctx.strokeStyle = "#0c121b";
+  ctx.lineWidth = 3.8 / scale;
+  ctx.stroke();
+  ctx.strokeStyle = "#ff465c";
+  ctx.lineWidth = 2 / scale;
+  ctx.stroke();
+  ctx.restore();
+}
+
 function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
   ctx.save();
   ctx.translate(x, y);
@@ -1379,6 +1399,7 @@ function drawSlipstream(ctx, cars, view) {
 
 function pitStatus(car) {
   if (car.dnf) return "DNF";
+  if (car.rejoin_state === "reversing") return "Reversing in runoff";
   if (car.rejoin_state === "waiting") return "Waiting to rejoin";
   if (car.rejoin_state === "merging") return "Rejoining";
   if (car.pit_phase === "service") {
@@ -1534,6 +1555,10 @@ function drawMap(cars, leader) {
     carDot(ctx, car, x, y, mapScale, 3.8);
     drawServiceRing(ctx, car, x, y, mapScale, 5.5);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
+  }
+  for (const car of cars.filter(car => car.dnf)) {
+    const [x, y] = mapCarPosition(car, view);
+    drawRetirementX(ctx, x, y, mapScale);
   }
   if (leader) {
     const [x, y] = mapCarPosition(leader, view);
@@ -1813,7 +1838,9 @@ function interpolatedFrame(now) {
   const cars = Array.from(sample.cars.values(), car => {
     const old = from.cars.get(car.id) ?? car;
     const next = to.cars.get(car.id) ?? car;
-    const offset = wrap(next.y - old.y, track.length);
+    const forwardOffset = wrap(next.y - old.y, track.length);
+    const reversing = old.rejoin_state === "reversing" || next.rejoin_state === "reversing";
+    const offset = reversing && forwardOffset > track.length / 2 ? forwardOffset - track.length : forwardOffset;
     return {
       ...car,
       visualY: offset > track.length / 2 ? next.y : wrap(old.y + offset * blend, track.length),

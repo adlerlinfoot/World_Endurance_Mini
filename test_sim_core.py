@@ -57,6 +57,33 @@ class SimulationTests(unittest.TestCase):
         sim.step(200).reset()
         np.testing.assert_array_equal(sim.progress, positions)
 
+    def test_race_speed_builds_before_start_finish(self):
+        sim = Simulation(1, 0, seed=42)
+        sim.progress[0] = TRACK_LENGTH - 100
+        sim.speed[0] = sim.integrated_speed[0] = 40.0
+        sim.step(16)
+        self.assertLess(sim.progress[0], TRACK_LENGTH)
+        self.assertGreater(sim.speed[0], 44.0)
+
+    def test_grid_release_does_not_wait_for_each_car_to_cross_the_line(self):
+        sim = Simulation(6, 0, seed=42)
+        positions = sim.x.copy()
+        sim.step(round(0.7 / DT))
+        self.assertLess(sim.progress[-1], 0.0)
+        self.assertGreater(sim.speed[-1], 18.0)
+        np.testing.assert_array_equal(sim.x, positions)
+
+    def test_pit_exit_accelerates_during_the_merge(self):
+        sim = Simulation(1, 0, seed=42)
+        sim.progress[0] = TRACK_LENGTH + PIT_EXIT
+        sim.pit_origin[0] = TRACK_LENGTH
+        sim.pit_phase[0] = PitPhase.MERGE
+        sim.x[0] = 1.6
+        sim.speed[0] = sim.integrated_speed[0] = PIT_LIMIT
+        sim.step()
+        self.assertEqual(sim.pit_phase[0], PitPhase.MERGE)
+        self.assertGreater(sim.speed[0], PIT_LIMIT)
+
     def test_steering_takes_fractional_steps_at_the_rate_limit(self):
         sim = Simulation(2, 0)
         sim.progress[:] = [500, 100]
@@ -376,7 +403,7 @@ class SimulationTests(unittest.TestCase):
                 sim.step()
                 phase = sim.pit_phase[0]
                 y = sim.progress[0] % TRACK_LENGTH
-                if phase in (PitPhase.TO_BOX, PitPhase.EXIT, PitPhase.MERGE):
+                if phase in (PitPhase.TO_BOX, PitPhase.EXIT):
                     self.assertLessEqual(sim.speed[0], PIT_LIMIT)
                 if phase == PitPhase.TO_BOX and phase not in seen:
                     self.assertEqual(y, PIT_SPEED_LINE)
@@ -721,6 +748,31 @@ class RaceIncidentTests(unittest.TestCase):
         self.assertGreater(sim.progress[0], 3000)
         sim.step()
         self.assertGreater(sim.x[0], -1.85)
+
+    def test_recovery_reverses_around_a_blocker_and_preserves_lap_count(self):
+        sim = Simulation(3, 0, seed=42, crashes_enabled=True)
+        sim.progress[:] = [TRACK_LENGTH + 2, TRACK_LENGTH + 11, TRACK_LENGTH - 6]
+        sim.x[:] = [1.85, 1.95, 1.95]
+        sim.speed[:] = sim.integrated_speed[:] = 0
+        sim._retire(1, 1)
+        sim._retire(2, 1)
+        sim.rejoin_pending[0] = True
+        sim.runoff_x[0] = 1.85
+        sim.laps[0] = 1
+        sim.timed_from[0] = 0
+        sim.step(5)
+        self.assertEqual(sim.progress[0], TRACK_LENGTH + 2)
+        self.assertFalse(sim.reverse_used[0])
+
+        sim.progress[2] -= 60
+        sim.step(20)
+        self.assertLess(sim.progress[0], TRACK_LENGTH + 2)
+        self.assertEqual(sim.x[0], 1.85)
+        self.assertGreater(sim.reverse_speed[0], 0)
+        sim.step(220)
+        self.assertFalse(sim.rejoin_pending[0])
+        self.assertEqual(sim.reverse_speed[0], 0.0)
+        self.assertEqual(sim.laps[0], 1)
 
     def test_larger_hitbox_catches_close_contact_across_start_finish(self):
         for gap, lateral, expected in ((11.6, 0.78, True), (11.6, 1.17, False), (13.0, 0.78, False)):

@@ -309,6 +309,11 @@
     return clamp(car.throttle ?? (1 - braking), 0, 1) * (1 - braking);
   }
 
+  function pitLimited(car) {
+    const phase = car?.pit_phase;
+    return Boolean(phase && phase !== "race" && phase !== "merge" && (phase !== "entry" || car.v * 3.6 <= 61));
+  }
+
   class RaceAudio {
     constructor(root) {
       this.toggle = root.querySelector("#audio-toggle");
@@ -469,7 +474,7 @@
 
     blendOnboard(car, drive, paused, now) {
       const voice = this.onboardVoice(car, now);
-      const limited = car.pit_phase !== "race" && (car.pit_phase !== "entry" || car.v * 3.6 <= 61);
+      const limited = pitLimited(car);
       const state = drive.ev ? "ev_whine" : car.pit_phase === "service" ? "service" : limited ? "pit_limiter" : "drive";
       const load = engineLoad(car);
       const dt = now - voice.mixedAt;
@@ -616,8 +621,8 @@
         } else this.releaseAll(now);
       }
       const rpm = drive ? Math.round(drive.rpm / 10) * 10 : 0;
-      const pitLimited = focus?.pit_phase !== "race" && (focus?.pit_phase !== "entry" || focus.v * 3.6 <= 61);
-      const mode = drive?.ev ? "EV" : pitLimited ? "Pit limiter" : `G${(drive?.gear ?? 0) + 1}`;
+      const mode = focus?.rejoin_state === "reversing" ? "R"
+        : drive?.ev ? "EV" : pitLimited(focus) ? "Pit limiter" : `G${(drive?.gear ?? 0) + 1}`;
       const text = drive ? `Onboard #${focus.number} ${make(focus)} · ${mode} @ ${rpm.toLocaleString()} RPM · ${count} nearby within ${HORIZON} m`
         : "Onboard — · Proximity 0";
       if (this.readout.textContent !== text) this.readout.textContent = text;
