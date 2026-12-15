@@ -116,7 +116,7 @@ With sound enabled, **Radio ON** shows corner approaches, nearby traffic, pit ca
 
 The radio plays timestamped archive excerpts when the corresponding cars and situations are nearby. The recordings favor driver and engineer exchanges from [Ferrari’s 2025 Le Mans film](https://www.youtube.com/watch?v=1TYSo_a8dAw), [Ferrari’s 2026 Le Mans film](https://www.youtube.com/watch?v=EWNlxH3G5LA), the [2025 FIA WEC Full Access episode](https://www.youtube.com/watch?v=rBEVM5znQZA), and the [2026 FIA WEC team-radio reel](https://www.youtube.com/watch?v=t8jPvOWCHZo).
 
-A callout stays on screen when there is no matching transmission. The corner and blue-flag displays use the current simulation, while the source link identifies historical audio. Radio transmissions open with a short squelch click. **Radio Test** can filter the complete archive by team, car, year, or call while paused. Run the radio harvester once to install the local WAVs. It uses the same yt-dlp and FFmpeg setup as the engine harvester.
+A Full Course Yellow plays a centered race-control transmission once per deployment, interrupting routine chatter. A callout stays on screen when there is no matching recording. The corner and blue-flag displays use the current simulation, while the source link identifies historical audio. Radio transmissions open with a short squelch click. **Radio Test** can filter the complete archive by team, car, year, or call while paused. Run the radio harvester once to install the local WAVs. It uses the same yt-dlp and FFmpeg setup as the engine harvester.
 
 ```powershell
 python harvest_wec_radio.py --missing-only

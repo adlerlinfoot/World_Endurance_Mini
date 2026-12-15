@@ -536,7 +536,23 @@
       this.ctx = samples.ctx;
       this.bus = bus;
       this.samples = samples;
-      this.clips().then(clips => { this.liveCatalog = clips; });
+      this.clips().then(clips => {
+        this.liveCatalog = clips;
+        const fcy = clips.find(clip => clip.kind === "fcy");
+        if (fcy) this.readRecording(fcy);
+      });
+    }
+
+    readRecording(clip) {
+      if (!this.recordings.has(clip.file)) {
+        const recording = {};
+        this.recordings.set(clip.file, recording);
+        this.samples.read(clip).then(buffer => {
+          recording.buffer = buffer;
+          recording.missing = !buffer;
+        });
+      }
+      return this.recordings.get(clip.file).buffer;
     }
 
     stop(now, slot = "voice") {
@@ -565,7 +581,8 @@
       gain.gain.value = 0;
       stereo.pan.value = item.pan;
       source.connect(stereo).connect(gain).connect(this.bus);
-      const voice = { source, gain, stereo, carId: item.car?.id, station: item.station, pan: item.pan };
+      const voice = { source, gain, stereo, carId: item.car?.id, station: item.station, pan: item.pan,
+        raceControl: slot === "voice" && clip.kind === "fcy" };
       this[slot] = voice;
       source.onended = () => {
         source.disconnect();
@@ -586,6 +603,17 @@
 
     level(distance) {
       return RADIO_GAIN * (attenuation(distance) / 0.62) ** 0.60;
+    }
+
+    announceFCY(now) {
+      if (this.fcyAnnounced) return;
+      const clip = this.liveCatalog?.find(clip => clip.kind === "fcy");
+      const buffer = clip && this.readRecording(clip);
+      if (!buffer) return;
+      this.fcyAnnounced = true;
+      this.stop(now);
+      if (this.previewVoice) this.stopPreview();
+      this.start({ ...clip, buffer }, { d: 0, pan: 0 }, now);
     }
 
     playLiveClip(calls, racers, now) {
@@ -614,26 +642,19 @@
         || a.emitter.d - b.emitter.d);
       if (!candidates.length) return;
       const { clip, emitter } = candidates[0];
-      const audio = this.recordings.get(clip.file);
-      if (audio?.buffer) {
-        this.start({ ...clip, buffer: audio.buffer }, emitter, now);
-      } else if (!audio) {
-        const pending = {};
-        this.recordings.set(clip.file, pending);
-        this.samples.read(clip).then(buffer => {
-          pending.buffer = buffer;
-          pending.missing = !buffer;
-        });
-      }
+      const buffer = this.readRecording(clip);
+      if (buffer) this.start({ ...clip, buffer }, emitter, now);
     }
 
     update(focus, neighbors, track, state, now) {
+      if (this.generation !== state.generation || !(state.fcy_remaining > 0)) this.fcyAnnounced = false;
+      this.generation = state.generation;
       if (!this.enabled || state.paused || state.time <= 0) {
         this.clear();
         return;
       }
       this.link.hidden = !this.voice;
-      if (this.voice) {
+      if (this.voice && !this.voice.raceControl) {
         const { carId, gain, stereo, station, pan } = this.voice;
         const item = carId === focus.id ? { d: 0, pan: 0 } : neighbors.find(n => n.car.id === carId);
         const distance = item?.d ?? (station === undefined ? HORIZON
@@ -651,6 +672,10 @@
         this.displayPriority = RADIO_PRIORITY[next.kind];
         this.displayUntil = now + 3.5;
         this.lastCalls.set(next.key, now);
+      }
+      if (calls[0]?.kind === "fcy") {
+        this.announceFCY(now);
+        return;
       }
       if (this.voice || this.previewVoice || now < (this.nextClip ?? 0) || state.suspension_remaining > 0) return;
 
@@ -966,7 +991,7 @@
         if (drive) {
           if (this.listener !== focus.id) {
             this.passes.clear();
-            this.radio.stop(now);
+            if (!this.radio.voice?.raceControl) this.radio.stop(now);
             this.listener = focus.id;
           }
           this.blendOnboard(focus, drive, paused, now);

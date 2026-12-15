@@ -4,6 +4,7 @@
     {"file":"radio_2025_83_box.wav","video":"rBEVM5znQZA","year":2025,"start":2216.24,"end":2218.45,"number":"83","team":"AF Corse","kind":"box"},
     {"file":"radio_2025_51_box.wav","video":"rBEVM5znQZA","year":2025,"start":2323.15,"end":2328.6,"number":"51","team":"Ferrari AF Corse","kind":"box"},
     {"file":"radio_2025_local_yellow.wav","video":"rBEVM5znQZA","year":2025,"start":2081.94,"end":2084.55,"kind":"yellow","team":"FIA WEC team radio"},
+    {"file":"radio_2025_fcy.wav","video":"1TYSo_a8dAw","year":2025,"start":1604.68,"end":1606.88,"kind":"fcy","label":"Full Course Yellow deployment","team":"Race control"},
     {"file":"radio_2026_007_traffic.wav","video":"t8jPvOWCHZo","year":2026,"start":26.67,"end":33.1,"number":"007","team":"Aston Martin THOR Team","kind":"traffic","trafficNumber":"83"},
     {"file":"radio_2026_7_swap.wav","video":"t8jPvOWCHZo","year":2026,"start":115.58,"end":118.9,"number":"7","team":"Toyota Racing","kind":"traffic","trafficNumber":"8"},
     {"file":"radio_2025_ferrari_1624.wav","video":"1TYSo_a8dAw","year":2025,"start":1624.88,"end":1625.82,"kind":"green","label":"Green flag restart","team":"Ferrari AF Corse","make":"Ferrari","number":"50"},
