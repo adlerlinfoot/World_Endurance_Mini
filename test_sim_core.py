@@ -17,6 +17,17 @@ from sim_core import (
 
 
 class SimulationTests(unittest.TestCase):
+    def test_gap_spread_excludes_untimed_and_lapped_cars(self):
+        sim = Simulation(4, 0, seed=42)
+        sim.progress[:] = [2 * TRACK_LENGTH + 100, 2 * TRACK_LENGTH + 80, 2 * TRACK_LENGTH + 40, 120]
+        sim.timed_from[:] = 0
+        snapshot = sim.snapshot()
+        self.assertEqual(snapshot["gap_sample_cars"], 3)
+        self.assertEqual(snapshot["gap_std"], 10)
+        self.assertEqual(snapshot["p1_p2_gap"], 20)
+        sim.timed_from[2] = np.nan
+        self.assertIsNone(sim.snapshot()["gap_std"])
+
     def assert_headway(self, sim):
         y = sim.progress % TRACK_LENGTH
         gaps = (y[:, None] - y[None, :]) % TRACK_LENGTH
@@ -24,15 +35,15 @@ class SimulationTests(unittest.TestCase):
         self.assertFalse(np.any(lateral_overlap(sim.x) & (gaps < MIN_HEADWAY - 1e-9)))
 
     def test_maximum_grid_keeps_headway_through_start_finish(self):
-        sim = Simulation(24, 30)
-        crossed = np.zeros(54, dtype=bool)
+        sim = Simulation(32, 62, seed=42)
+        crossed = np.zeros(94, dtype=bool)
         for _ in range(5600):
             before = sim.progress % TRACK_LENGTH
             sim.step()
             crossed |= sim.progress % TRACK_LENGTH < before
             self.assert_headway(sim)
-        self.assertTrue(np.any(crossed[:24]))
-        self.assertTrue(np.any(crossed[24:]))
+        self.assertTrue(np.any(crossed[:32]))
+        self.assertTrue(np.any(crossed[32:]))
 
     def test_initial_and_reset_grids_are_double_file_with_hypercars_first(self):
         sim = Simulation(23, 0)
@@ -40,20 +51,20 @@ class SimulationTests(unittest.TestCase):
         sim.set_gt3_count(30)
         np.testing.assert_array_equal(sim.progress[:23], hypercar_progress)
         for positions, x in ((sim.progress[:23], sim.x[:23]), (sim.progress[23:], sim.x[23:])):
-            np.testing.assert_array_equal(x[::2], -1.0)
-            np.testing.assert_array_equal(x[1::2], 1.0)
-            self.assertTrue(np.all(np.diff(positions[::2]) == np.diff(positions[::2])[0]))
+            np.testing.assert_array_equal(x[::2], -0.45)
+            np.testing.assert_array_equal(x[1::2], 0.45)
+            np.testing.assert_array_equal(positions[1::2], positions[:len(positions) // 2 * 2:2])
+            np.testing.assert_array_equal(np.diff(positions[::2]), -14.0)
         self.assertEqual(sim.progress[0], 0)
-        self.assertTrue(np.all((sim.progress > -426) & (sim.progress <= 0)))
-        self.assertGreater(sim.progress[22], sim.progress[23])
-        self.assertEqual(len(set(sim.speed)), 1)
+        self.assertEqual(sim.progress[22] - sim.progress[23], 120.0)
+        np.testing.assert_array_equal(sim.speed, 33.3)
         self.assert_headway(sim)
         positions = sim.progress.copy()
         x = sim.x.copy()
         sim.step(30)
         np.testing.assert_array_equal(sim.x, x)
         self.assertEqual(sim.timed_from[0], 0)
-        self.assertGreater(sim.timed_from[1], 0)
+        self.assertEqual(sim.timed_from[1], 0)
         sim.step(200).reset()
         np.testing.assert_array_equal(sim.progress, positions)
 
@@ -70,7 +81,7 @@ class SimulationTests(unittest.TestCase):
         positions = sim.x.copy()
         sim.step(round(0.7 / DT))
         self.assertLess(sim.progress[-1], 0.0)
-        self.assertGreater(sim.speed[-1], 18.0)
+        self.assertGreater(sim.speed[-1], 33.3)
         np.testing.assert_array_equal(sim.x, positions)
 
     def test_pit_exit_accelerates_during_the_merge(self):
@@ -140,6 +151,29 @@ class SimulationTests(unittest.TestCase):
             sim.step(85)
             self.assertGreater(sim.progress[0], sim.progress[1])
             self.assert_headway(sim)
+
+    def test_occupied_lanes_make_the_follower_yield_at_leader_speed_minus_half(self):
+        sim = Simulation(4, 0, seed=42)
+        sim.progress[:] = [3000, 3030, 2991, 3014]
+        sim.x[:] = [0, 0, -0.85, 0.85]
+        sim.speed[:] = sim.integrated_speed[:] = [49.8, 49, 50, 50]
+        sim.step()
+        self.assertEqual(sim.pass_leader[0], -1)
+        self.assertEqual(sim.x[0], 0)
+        self.assertAlmostEqual(sim.speed[0], 48.5)
+
+    def test_two_drivers_do_not_reserve_the_same_passing_lane(self):
+        sim = Simulation(4, 0, seed=42)
+        sim.progress[:] = [3000, 3000, 3025, 3025]
+        sim.x[:] = [-1.0, -0.25, -1.0, -0.25]
+        sim.speed[:] = [55, 55, 47, 47]
+        sim.driver_style[:2, 1] = 0.65
+        y = sim.progress % TRACK_LENGTH
+        gaps = (y[None, :] - y[:, None]) % TRACK_LENGTH
+        np.fill_diagonal(gaps, np.inf)
+        segment = np.searchsorted([s.end for s in SEGMENTS], y, side="right")
+        sim._plan_steering(y, segment, gaps, np.full(4, 80), np.ones(4, dtype=bool), np.zeros(4, dtype=bool))
+        self.assertEqual(np.count_nonzero((sim.pass_leader[:2] >= 0) & (sim.target_x[:2] == 0.85)), 1)
 
     def test_slipstream_commands_a_pass_before_headway_braking(self):
         for flank_distance, can_pass in ((90, True), (9, False)):
@@ -377,8 +411,8 @@ class SimulationTests(unittest.TestCase):
         self.assertGreater(normal.tire_wear[0], normal.tire_wear[1])
 
     def test_stall_assignments_and_undercut_thresholds(self):
-        full = Simulation(24, 30)
-        self.assertEqual(len(set(full.pit_box)), 54)
+        full = Simulation(32, 62)
+        self.assertEqual(len(set(full.pit_box)), 94)
         np.testing.assert_array_equal(full.pit_box[:33], np.arange(40, 361, 10))
         sim = Simulation(4, 0)
         sim.progress[:] = [500, 600, 700, 800]
@@ -635,6 +669,73 @@ class RaceIncidentTests(unittest.TestCase):
         self.assertLess(sim.decel[2], 30)
         self.assertGreater(sim.progress[2] - 3000, 3)
 
+    def test_fcy_debounces_and_waits_45_seconds_after_green(self):
+        sim = Simulation(2, 0, seed=42)
+        self.assertTrue(sim._deploy_fcy(10, 0, "First incident"))
+        sim.steps = round(5 / DT)
+        self.assertFalse(sim._deploy_fcy(35, 1, "Duplicate"))
+        self.assertEqual(sim.fcy_until, 10)
+        sim.steps = round(10 / DT)
+        sim._update_incidents()
+        sim.steps = round(55 / DT) - 1
+        self.assertFalse(sim._deploy_fcy(25, 1, "During cooldown"))
+        sim.steps += 1
+        self.assertTrue(sim._deploy_fcy(25, 1, "After cooldown"))
+        self.assertEqual([event["kind"] for event in sim.incidents], ["fcy", "green", "fcy"])
+
+    def test_spin_only_triggers_fcy_if_it_stays_on_the_racing_line(self):
+        sim = Simulation(2, 0, seed=42)
+        sim.rejoin_pending[:] = True
+        sim.spin_until[:] = 1
+        sim.x[:] = [0.8, 0.7]
+        sim.speed[:] = 0
+        sim.steps = round(1 / DT)
+        sim._update_incidents()
+        sim.steps = round(3 / DT) - 1
+        sim._update_incidents()
+        self.assertEqual(sim.fcy_until, -np.inf)
+        sim.steps += 1
+        sim._update_incidents()
+        self.assertEqual(sim.fcy_until, 28)
+        np.testing.assert_array_equal(sim.spin_fcy_reported, [False, True])
+
+    def test_first_25_seconds_can_downgrade_a_spin_to_a_gentle_rub(self):
+        for time, result in ((24.95, "rub"), (25, "spin")):
+            sim = Simulation(2, 0, seed=42, crashes_enabled=True)
+            sim.steps = round(time / DT)
+            sim.x[:] = 0
+            sim.impact_rng = self.FixedRandom(0.6)
+            speeds = np.array([50.0, 35.0])
+            sim._impact(0, 1, 26, speeds)
+            self.assertEqual(sim.incidents[-1]["kind"], result)
+            if result == "rub":
+                np.testing.assert_allclose(sim.rub_x, [-0.15, 0.15])
+                np.testing.assert_allclose(speeds, [49.25, 34.475])
+
+    def test_opening_headway_does_not_count_a_rejected_trajectory_as_contact(self):
+        sim = Simulation(2, 0, seed=42, crashes_enabled=True)
+        sim.progress[:] = [3000, 3000 + MIN_HEADWAY + 0.2]
+        sim.x[:] = 0.0
+        sim.speed[:] = sim.integrated_speed[:] = [90, 10]
+        sim.impact_rng = self.FixedRandom(0.99)
+        sim.step()
+        self.assertFalse(sim.incidents)
+        self.assertGreaterEqual(sim.progress[1] - sim.progress[0], MIN_HEADWAY)
+
+    def test_cars_in_the_same_runoff_rejoin_in_order(self):
+        sim = Simulation(2, 0, seed=42)
+        sim.progress[:] = [3000, 2985.7]
+        sim.x[:] = sim.runoff_x[:] = 1.85
+        sim.speed[:] = sim.integrated_speed[:] = 7.0
+        sim.rejoin_pending[:] = True
+        sim.step()
+        self.assertTrue(sim.rejoin_merging[0])
+        self.assertLess(sim.x[0], 1.85)
+        self.assertFalse(sim.rejoin_merging[1])
+        self.assertEqual(sim.x[1], 1.85)
+        sim.step(round(8 / DT))
+        self.assertFalse(np.any(sim.rejoin_pending))
+
     def test_crash_detection_respects_switch_and_cooldown(self):
         for enabled in (False, True):
             sim = Simulation(2, 0, crashes_enabled=enabled)
@@ -690,7 +791,7 @@ class RaceIncidentTests(unittest.TestCase):
         self.check_contacts(sim, np.array([-0.38, 0.38]))
 
         self.assertEqual([event["kind"] for event in sim.incidents], ["rub"])
-        np.testing.assert_allclose(sim.rub_x, [-0.55, 0.55])
+        np.testing.assert_allclose(sim.rub_x, [-0.58, 0.58])
         self.assertFalse(np.any(sim.rejoin_pending | sim.repair | sim.retired))
         self.assertEqual(sim.fcy_until, -np.inf)
         np.testing.assert_array_equal(sim.damage_grip, [1, 1])
@@ -705,10 +806,10 @@ class RaceIncidentTests(unittest.TestCase):
         sim._impact(0, 1, 32, sim.speed.copy())
         sim.steps = round(8.0 / DT)
         sim.progress[:] = [TRACK_LENGTH + 7, TRACK_LENGTH + 180, TRACK_LENGTH - 30]
-        sim.x[:] = [-1.85, 1.85, -0.94]
+        sim.x[:] = [-1.75, 1.75, -0.94]
         sim.speed[:] = sim.integrated_speed[:] = [7, 7, 65]
         sim.step()
-        self.assertEqual(sim.x[0], -1.85)
+        self.assertEqual(sim.x[0], -1.75)
         self.assertGreater(sim.progress[0], TRACK_LENGTH + 7)
         car = next(car for car in sim.snapshot()["cars"] if car["id"] == "HY-1")
         self.assertEqual(car["rejoin_state"], "waiting")
@@ -718,7 +819,7 @@ class RaceIncidentTests(unittest.TestCase):
         time = sim.time
         before = sim.progress[0]
         sim.step()
-        self.assertGreater(sim.x[0], -1.85)
+        self.assertGreater(sim.x[0], -1.75)
         self.assertGreater(sim.progress[0], before)
         self.assertTrue(sim.rejoin_pending[0] and sim.rejoin_merging[0])
         self.assertAlmostEqual(sim.no_collision_until[0], time + 4)
@@ -740,14 +841,14 @@ class RaceIncidentTests(unittest.TestCase):
         sim._impact(0, 1, 32, sim.speed.copy())
         sim.steps = round(5 / DT)
         sim.progress[:] = [3000, 3200]
-        sim.x[:] = [-1.85, 1.85]
+        sim.x[:] = [-1.75, 1.75]
         sim.speed[:] = sim.integrated_speed[:] = 0
 
         sim.step()
-        self.assertEqual(sim.x[0], -1.85)
+        self.assertEqual(sim.x[0], -1.75)
         self.assertGreater(sim.progress[0], 3000)
         sim.step()
-        self.assertGreater(sim.x[0], -1.85)
+        self.assertGreater(sim.x[0], -1.75)
 
     def test_recovery_reverses_around_a_blocker_and_preserves_lap_count(self):
         sim = Simulation(3, 0, seed=42, crashes_enabled=True)
@@ -803,7 +904,7 @@ class RaceIncidentTests(unittest.TestCase):
                 self.assertAlmostEqual(state["fcy_remaining"], max(0.0, fcy - DT))
                 if kind == "spin":
                     sim.step(round(1 / DT))
-                    np.testing.assert_allclose(np.abs(sim.x), 1.85)
+                    np.testing.assert_allclose(np.abs(sim.x), 1.75)
                     np.testing.assert_allclose(sim.speed, 12)
                     np.testing.assert_allclose(sim.damage_grip, 0.88)
                 elif kind == "pileup":
@@ -818,7 +919,7 @@ class RaceIncidentTests(unittest.TestCase):
                     np.testing.assert_allclose(np.abs(sim.x), 1.95)
                     self.assertTrue(all(sim.speed == 0))
 
-    def test_suspension_incident_checks_trailing_car_within_25m(self):
+    def test_suspension_incident_does_not_fabricate_contact_with_trailing_car(self):
         sim = Simulation(3, 0, crashes_enabled=True)
         sim.progress[:] = [600, 606, 576]
         sim.x[:] = 0
@@ -826,8 +927,33 @@ class RaceIncidentTests(unittest.TestCase):
         next_speed = sim.speed.copy()
         sim.impact_rng = self.FixedRandom(0.55)
         sim._impact(0, 1, 40, next_speed)
-        self.assertTrue(all(sim.repair))
+        np.testing.assert_array_equal(sim.repair, [True, True, False])
         self.assertEqual(sim.fcy_until, 25)
+
+    def test_wreck_caution_wraps_and_brakes_toward_30(self):
+        sim = Simulation(3, 0, seed=42)
+        sim.progress[:] = [TRACK_LENGTH - 400, 10, TRACK_LENGTH - 500]
+        sim.x[:] = [0, 0.5, 0]
+        sim.speed[:] = sim.integrated_speed[:] = [60, 0, 60]
+        caution, ahead = sim._wreck_zones(sim.progress % TRACK_LENGTH)
+        np.testing.assert_array_equal(caution, [True, True, False])
+        self.assertEqual(ahead[0], 1)
+        sim.step()
+        self.assertGreater(sim.speed[0], 30)
+        self.assertLess(sim.speed[0], 60)
+        self.assertEqual(sim.target_x[0], -0.85)
+
+    def test_blocking_pileup_suspends_and_clears(self):
+        sim = Simulation(4, 0, seed=42)
+        sim.progress[:] = [12300, 12309, 12315, 12000]
+        sim.x[:] = [-0.6, 0.6, 0.8, 0]
+        sim.pileup[2] = True
+        sim._protect_pileup([0, 1], 0)
+        self.assertGreater(sim.suspended_until, 0)
+        self.assertTrue(np.all(sim.retired[:3]))
+        sim.step(round(3 / DT))
+        self.assertTrue(np.all(np.abs(sim.x[:3]) > ON_TRACK_LIMIT))
+        self.assertEqual(sim.speed[3], 0)
 
 
 

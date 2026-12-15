@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Literal
@@ -13,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from sim_core import (
     AMBIENT_TEMP, CAR_LENGTH, CAR_WIDTH, CRASH_LENGTH, CRASH_WIDTH, DT,
-    LANE_LIMIT, LANE_WIDTH, MAX_BALLAST_KG, MIN_HEADWAY,
+    LANE_LIMIT, LANE_WIDTH, MAX_BALLAST_KG, MAX_GT3, MAX_HYPERCARS, MIN_HEADWAY,
     ON_TRACK_LIMIT, PIT_BOX_X, PIT_ENTRY, PIT_EXIT, PIT_LIMIT, PIT_MERGE_X, PIT_SPEED_LINE, PIT_X,
     REPAIR_SECONDS, SEGMENTS, SPIN_SECONDS, TIRE_SERVICE_SECONDS, TRACK_LENGTH, TRACK_WIDTH, WAKE_LATERAL_RANGE,
     WAKE_LENGTH, Problem, Simulation,
@@ -29,9 +31,9 @@ class Command(BaseModel):
 
 class Configure(Command):
     type: Literal["configure"]
-    hypercars: Annotated[int, Field(ge=2, le=24)] | None = None
-    gt3: Annotated[int, Field(ge=0, le=30)] | None = None
-    speed: Literal[1, 2, 5, 10] | None = None
+    hypercars: Annotated[int, Field(ge=2, le=MAX_HYPERCARS)] | None = None
+    gt3: Annotated[int, Field(ge=0, le=MAX_GT3)] | None = None
+    speed: Literal[1, 2, 5, 10, 100] | None = None
     stint_speed: Literal[1, 4] | None = None
     crashes_enabled: bool | None = None
     problems_enabled: bool | None = None
@@ -172,10 +174,18 @@ class Race:
             await asyncio.sleep(max(0, deadline - loop.time()))
             now = loop.time()
             if not self.paused:
-                self.remainder += min(now - previous, 0.25) * self.speed
-                ticks = int(self.remainder / DT)
-                self.sim.step(ticks)
-                self.remainder -= ticks * DT
+                self.remainder = min(self.remainder + min(now - previous, 0.25) * self.speed, 4.0)
+                generation = self.sim.generation
+                budget = 128
+                while not self.paused and self.sim.generation == generation and budget:
+                    ticks = min(16, budget, int(self.remainder / DT))
+                    if not ticks:
+                        break
+                    self.sim.step(ticks)
+                    self.remainder -= ticks * DT
+                    budget -= ticks
+                    if self.speed == 100:
+                        await asyncio.sleep(0)
             self.publish()
             previous = now
             deadline += max(1, int((now - deadline) / FRAME_INTERVAL) + 1) * FRAME_INTERVAL
@@ -195,6 +205,35 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="World Endurance Mini", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=INDEX.parent), name="static")
+experiment_process = None
+experiment_folder = None
+
+
+@app.get("/api/experiments")
+async def experiment_status():
+    if experiment_process is None:
+        return {"status": "idle"}
+    result = experiment_process.poll()
+    return {"status": "running" if result is None else "complete" if result == 0 else "failed",
+            "output": str(experiment_folder.relative_to(INDEX.parent.parent))}
+
+
+@app.post("/api/experiments")
+async def start_experiment(preset: Literal["preview", "full"] = "preview"):
+    global experiment_process, experiment_folder
+    if experiment_process is not None and experiment_process.poll() is None:
+        return await experiment_status()
+    root = INDEX.parent.parent
+    experiment_folder = root / "results" / ("dashboard-preview" if preset == "preview" else "dashboard-full")
+    experiment_folder.mkdir(parents=True, exist_ok=True)
+    args = [sys.executable, "-u", str(root / "run_experiments.py"), "--output", str(experiment_folder),
+            "--jobs", "2"]
+    if preset == "preview":
+        args += ["--laps", "1", "--seeds", "1"]
+    with (experiment_folder / "run.log").open("a", encoding="utf-8") as log:
+        experiment_process = subprocess.Popen(args, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return await experiment_status()
 
 
 @app.get("/", include_in_schema=False)

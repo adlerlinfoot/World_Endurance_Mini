@@ -137,6 +137,8 @@
   .incident-feed time { display: inline-block; min-width: 65px; color: var(--dim); }
   .race-flag { font-size: .72rem; letter-spacing: .04em; color: var(--lime); }
   .race-flag[data-yellow=true], .incident-feed [data-yellow=true] { color: #f7ce66; }
+  .race-flag[data-red=true] { color: #ff6574; }
+  #experiment-status { margin-top: 8px; font-size: .72rem; color: var(--muted); }
   .ballast-controls { border-top: 1px solid var(--border); padding: 10px 12px; }
   .ballast-controls h3 { margin: 0 0 3px; font-size: .78rem; }
   #ballast-selection, #ballast-status, #selected-telemetry { margin: 0; font-size: .7rem; color: var(--muted); }
@@ -352,13 +354,13 @@
           <div class="controls-body">
             <div class="slider" style="--slider-color:var(--lime)">
               <label for="hypercars">Hypercars <output id="hy-value" for="hypercars">12</output></label>
-              <input id="hypercars" type="range" min="2" max="24" value="12" disabled>
-              <div class="ranges"><span>2</span><span>24</span></div>
+              <input id="hypercars" type="range" min="2" max="32" value="12" disabled>
+              <div class="ranges"><span>2</span><span>32</span></div>
             </div>
             <div class="slider" style="--slider-color:var(--orange)">
               <label for="gt3">LMGT3 traffic <output id="gt-value" for="gt3">16</output></label>
-              <input id="gt3" type="range" min="0" max="30" value="16" disabled>
-              <div class="ranges"><span>0</span><span>30</span></div>
+              <input id="gt3" type="range" min="0" max="62" value="16" disabled>
+              <div class="ranges"><span>0</span><span>62</span></div>
             </div>
             <p id="traffic-mode">Mixed-class traffic</p>
             <span class="speed-label" id="speed-label">Simulation speed</span>
@@ -367,6 +369,7 @@
               <button data-speed="2" aria-pressed="false" disabled>2×</button>
               <button data-speed="5" aria-pressed="false" disabled>5×</button>
               <button data-speed="10" aria-pressed="false" disabled>10×</button>
+                <button data-speed="100" aria-pressed="false" disabled>100×</button>
             </div>
             <span class="speed-label" id="stint-label">Stint wear / fuel speed</span>
             <div class="buttons" id="stint-buttons" role="group" aria-labelledby="stint-label">
@@ -393,10 +396,17 @@
         </details>
         <div class="buttons actions control-actions"><button id="pause" disabled>Start</button><button id="reset" disabled>Reset</button></div>
       </section>
+      <section class="panel" aria-labelledby="experiment-heading">
+        <div class="panel-head"><h2 id="experiment-heading">Monte Carlo experiments</h2></div>
+        <div class="controls-body">
+          <div class="buttons"><button data-experiment="preview">Run preview</button><button data-experiment="full">Run full sweep</button></div>
+          <p id="experiment-status" role="status"></p>
+        </div>
+      </section>
       <section class="panel" aria-labelledby="metrics-heading">
         <div class="panel-head"><h2 id="metrics-heading">Live telemetry</h2><span id="race-seed"></span></div>
         <dl class="metrics">
-          <div class="metric"><dt>Hypercar gap spread (σ)</dt><dd><strong id="gap-std">—</strong><small>m</small></dd></div>
+          <div class="metric"><dt>Lead-lap Hypercar gap spread (σ)</dt><dd><strong id="gap-std">—</strong><small>m</small></dd></div>
           <div class="metric"><dt>P1–P2 gap</dt><dd><strong id="p1-gap">—</strong><small>m</small></dd></div>
           <div class="metric"><dt>Average Hypercar lap</dt><dd><strong id="avg-lap">—</strong></dd></div>
           <div class="metric"><dt>Traction overshoots</dt><dd><strong id="overshoots">0</strong></dd></div>
@@ -543,11 +553,13 @@ function bufferFrame(data, received) {
 function updateIncidents() {
   const flag = $("race-flag");
   const fcy = state.fcy_remaining || 0;
-  const local = state.local_yellows?.length || 0;
-  const text = fcy ? `FCY · ${Math.ceil(fcy)} s · 80 km/h` : local ? "LOCAL YELLOW" : "GREEN";
+  const local = (state.local_yellows?.length || 0) + (state.wreck_yellows?.length || 0);
+  const red = state.suspension_remaining || 0;
+  const text = red ? `RED FLAG · CLEARING TRACK · ${Math.ceil(red)} s` : fcy ? `FCY · ${Math.ceil(fcy)} s · 80 km/h` : local ? "LOCAL YELLOW" : "GREEN";
   if (flag.textContent !== text) {
     flag.textContent = text;
     flag.dataset.yellow = String(Boolean(fcy || local));
+    flag.dataset.red = String(Boolean(red));
   }
   const events = state.incidents || [];
   const newest = events.at(-1)?.id ?? -1;
@@ -603,7 +615,7 @@ function updateTelemetry() {
     button.textContent = `${key === "crashes_enabled" ? "Crashes" : "Mechanical Problems"}: ${enabled ? "ON" : "OFF"}`;
   }
   updateIncidents();
-  $("gap-std").textContent = state.gap_std.toFixed(1);
+  $("gap-std").textContent = state.gap_std?.toFixed(1) ?? "—";
   $("p1-gap").textContent = state.p1_p2_gap.toFixed(1);
   $("avg-lap").textContent = state.avg_hy_lap === null ? "—" : timeLabel(state.avg_hy_lap);
   $("overshoots").textContent = formatNumber.format(state.overshoots);
@@ -1088,8 +1100,12 @@ function carDot(ctx, car, x, y, scale, radius) {
 }
 
 function drawRetirementX(ctx, x, y, scale) {
-  const half = 4.5 / scale;
+  const radius = 3.8 / scale;
+  const half = (3.8 - 1) / scale;
   ctx.save();
+  ctx.beginPath();
+  ctx.rect(x - radius, y - radius, 2 * radius, 2 * radius);
+  ctx.clip();
   ctx.lineCap = "round";
   ctx.beginPath();
   ctx.moveTo(x - half, y - half);
@@ -1738,24 +1754,17 @@ function drawChart() {
   ctx.beginPath();
   ctx.rect(left, 0, right - left, bottom + 2);
   ctx.clip();
-  if (history.length) {
-    const gradient = ctx.createLinearGradient(0, top, 0, bottom);
-    gradient.addColorStop(0, "#c6f36e3a");
-    gradient.addColorStop(1, "#c6f36e05");
-    ctx.beginPath();
-    ctx.moveTo(px(history[0].time), bottom);
-    for (const row of history) ctx.lineTo(px(row.time), py(row.spread));
-    ctx.lineTo(px(history.at(-1).time), bottom);
-    ctx.closePath();
-    ctx.fillStyle = gradient;
-    ctx.fill();
-  }
   for (const [key, color, dash] of [["lead", colors.blue, [5, 4]], ["spread", colors.lime, []]]) {
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.65;
     ctx.setLineDash(dash);
     ctx.beginPath();
-    history.forEach((row, i) => ctx[i ? "lineTo" : "moveTo"](px(row.time), py(row[key])));
+    let drawing = false;
+    for (const row of history) {
+      if (row[key] == null) { drawing = false; continue; }
+      ctx[drawing ? "lineTo" : "moveTo"](px(row.time), py(row[key]));
+      drawing = true;
+    }
     ctx.stroke();
   }
   ctx.restore();
@@ -1867,6 +1876,28 @@ function render(now) {
   requestAnimationFrame(render);
   raceAudio?.update(cars, leader, track, state);
 }
+const experimentButtons = document.querySelectorAll("[data-experiment]");
+let experimentTimer;
+async function checkExperiment(preset) {
+  clearTimeout(experimentTimer);
+  try {
+    const response = await fetch(preset ? "/api/experiments?preset=" + preset : "/api/experiments",
+      { method: preset ? "POST" : "GET" });
+    if (!response.ok) throw new Error();
+    const job = await response.json();
+    experimentButtons.forEach(button => { button.disabled = job.status === "running"; });
+    $("experiment-status").textContent = job.status === "idle" ? "" : `${job.status} · ${job.output}`;
+    if (job.status === "running") experimentTimer = setTimeout(checkExperiment, 2000);
+  } catch {
+    $("experiment-status").textContent = "Experiment status unavailable";
+    experimentButtons.forEach(button => { button.disabled = false; });
+  }
+}
+for (const button of experimentButtons) button.onclick = () => {
+  experimentButtons.forEach(item => { item.disabled = true; });
+  checkExperiment(button.dataset.experiment);
+};
+checkExperiment();
 connect();
 requestAnimationFrame(render);
 </script>

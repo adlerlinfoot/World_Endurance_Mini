@@ -203,13 +203,15 @@ class ObservedRace(Simulation):
         self.log.events.append((self.time, kind))
 
     def _deploy_fcy(self, seconds, car, reason):
-        prior = self.fcy_until
-        super()._deploy_fcy(seconds, car, reason)
-        if self.fcy_until > prior:
-            if prior > self.time:
-                self.log.windows[-1][1] = self.fcy_until
-            else:
-                self.log.windows.append([self.time, self.fcy_until])
+        started = super()._deploy_fcy(seconds, car, reason)
+        if started:
+            self.log.windows.append([self.time, self.fcy_until])
+        return started
+
+    def _suspend_race(self, cars, origin):
+        if self.time < self.fcy_until and self.log.windows:
+            self.log.windows[-1][1] = self.time
+        super()._suspend_race(cars, origin)
 
 
 def run_race(config):
