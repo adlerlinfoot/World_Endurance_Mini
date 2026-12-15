@@ -1368,7 +1368,7 @@ function mapCarPosition(car, view, distance = car.visualY, lateral = car.x) {
 }
 
 function carHeading(car, tangent) {
-  return tangent + Math.atan2(car.vx * track.lane_width, Math.max(car.v, car.rejoin_state ? 3 : 12));
+  return tangent + Math.atan2(car.vx * track.lane_width, Math.max(car.v, car.rejoin_state ? 0.15 : 12));
 }
 
 function courseView(previous, scale, minLaneWidth, maxLaneWidth) {

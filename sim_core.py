@@ -7,7 +7,7 @@ for ordering and timing. All traffic rules use modular distance on the circuit.
 from collections import deque
 from dataclasses import dataclass
 from enum import IntEnum
-from math import inf, isfinite, sqrt
+from math import inf, isfinite, radians, sqrt, tan
 import os
 
 import numpy as np
@@ -89,6 +89,7 @@ WRECK_CLEAR_SECONDS = 8.0
 STATIONARY_DESPAWN_TICKS = round(60.0 / DT)
 SUSPENSION_SECONDS = 18.0
 SPIN_SECONDS = 3.5
+SPIN_SPEED = 12.0
 SPIN_RUNOFF_X = 1.75
 OPENING_SECONDS = 25.0
 LARGE_GRID_SIZE = 54
@@ -96,8 +97,12 @@ SIDE_NUDGE = 0.12
 OPENING_NUDGE = 0.15
 SIDE_NUDGE_SECONDS = 0.30
 SIDE_NUDGE_RATE = 0.6
-REJOIN_SPEED = 7.0
+REJOIN_SPEED = 20.0 / 3.6
+REJOIN_ACCEL = 0.8
 REJOIN_STEER_RATE = 0.9
+REJOIN_LATERAL_DECEL = 0.9  # lateral units per second squared
+REJOIN_HEADING_SLOPE = tan(radians(17.5))
+REJOIN_ALIGNED_SLOPE = tan(radians(3.0))
 REJOIN_EDGE = 1.0
 REJOIN_CLEARANCE = MIN_HEADWAY + 4.0
 REJOIN_EDGE_HOLD = 25.0
@@ -810,6 +815,9 @@ class Simulation:
             if not IS_CORNER[index]:
                 continue
             self._runoff(car, -DIRECTIONS[index], 2.5)
+            self.rejoin_pending[car] = True
+            self.rejoin_merging[car] = self.reverse_used[car] = False
+            self.no_collision_until[car] = -inf
             self.tire_temp[car] += 25
             self.fade_at[car] = inf
             self.problem_until[car] = self.time + 2.5
@@ -926,7 +934,7 @@ class Simulation:
             self.aero[cars] *= 0.96
             self._radio("rub", f"Bumper Rub With #{number}", first)
         elif severity < 0.72:
-            next_speed[cars] = 12.0
+            next_speed[cars] = np.minimum(next_speed[cars], SPIN_SPEED)
             self.damage_grip[cars] *= 0.88
             self.spin_until[cars] = self.time + SPIN_SECONDS
             self.rejoin_pending[cars] = True
@@ -969,21 +977,30 @@ class Simulation:
         return (self.spin_until <= self.time) & (self.rejoin_pending | (self.no_collision_until > self.time))
 
     def _plan_recovery(self, gaps, on_road, speed, target, spinning):
-        recovering = self.rejoin_pending & ~spinning & ~self.retired
+        recovering = self.rejoin_pending & ~spinning & ~self.retired & (self.runoff_until <= self.time)
         for car in np.flatnonzero(recovering):
             outside = self.runoff_x[car]
             entry = np.copysign(REJOIN_EDGE, outside)
-            target[car] = REJOIN_SPEED
             self.target_x[car] = outside
             if not self.rejoin_merging[car] and abs(self.x[car] - outside) > 1e-8:
                 continue
-            merge_time = abs(self.x[car] - entry) / REJOIN_STEER_RATE + 0.5
+            if speed[car] > REJOIN_SPEED + 1e-9:
+                continue
+            crawl_speed = min(speed[car], REJOIN_SPEED)
+            merge_distance = abs(self.x[car] - entry) * LANE_WIDTH / REJOIN_HEADING_SLOPE
+            acceleration_distance = (REJOIN_SPEED**2 - crawl_speed**2) / (2 * REJOIN_ACCEL)
+            ramp_distance = min(merge_distance, acceleration_distance)
+            ramp_time = (sqrt(crawl_speed**2 + 2 * REJOIN_ACCEL * ramp_distance) - crawl_speed) / REJOIN_ACCEL
+            merge_time = ramp_time + (merge_distance - ramp_distance) / REJOIN_SPEED + 1.0
             low, high = sorted((self.x[car], entry))
             predicted_x = self.x + self.vx * min(merge_time, 0.5)
             alongside_path = ((np.maximum(self.x, predicted_x) > low - CRASH_WIDTH)
                               & (np.minimum(self.x, predicted_x) < high + CRASH_WIDTH))
             traffic = on_road & alongside_path
-            front = REJOIN_CLEARANCE + np.maximum(0, REJOIN_SPEED - speed) * merge_time
+            # Leave a little extra room to start the turn so numerical changes
+            # in the crawl prediction do not repeatedly abort an open merge.
+            start_margin = 0.0 if self.rejoin_merging[car] else 0.75
+            front = REJOIN_CLEARANCE + np.maximum(0, merge_distance + start_margin - speed * merge_time)
             rear = REJOIN_CLEARANCE + np.maximum(0, speed - min(speed[car], REJOIN_SPEED)) * merge_time
             blocked_ahead = traffic & (gaps[car] < front)
             blocked_behind = traffic & (gaps[:, car] < rear)
@@ -992,7 +1009,7 @@ class Simulation:
             # applies when reversing or when the follower is closing.
             queued_behind = (self.rejoin_pending & ~self.rejoin_merging & (self.spin_until <= self.time)
                              & (self.x * outside > 0) & (np.abs(self.x) > ON_TRACK_LIMIT)
-                             & (speed <= min(speed[car], REJOIN_SPEED) + 1e-9)
+                             & (speed <= speed[car] + 1e-9)
                              & (gaps[:, car] >= MIN_HEADWAY))
             clear = not np.any(blocked_ahead | (blocked_behind & ~queued_behind))
             if self.reverse_left[car] > 0 or self.reverse_speed[car] > 0:
@@ -1172,8 +1189,12 @@ class Simulation:
         if np.any(rubbing):
             max_step = np.where(rubbing, SIDE_NUDGE_RATE * DT, max_step)
         if np.any(recovering):
-            # A recovering car rolls forward to steer. Limit its turn on gravel.
-            max_step = np.where(recovering, np.minimum(REJOIN_STEER_RATE, self.speed / LANE_WIDTH) * DT, max_step)
+            # Limit the turn angle at a crawl and ease out of steering as the car reaches its line.
+            heading_rate = np.minimum(self.speed, REJOIN_SPEED) * REJOIN_HEADING_SLOPE / LANE_WIDTH
+            distance = np.abs(self.target_x - self.x)
+            settle_rate = np.sqrt(2 * REJOIN_LATERAL_DECEL * distance)
+            recovery_rate = np.minimum(REJOIN_STEER_RATE, np.minimum(heading_rate, settle_rate))
+            max_step = np.where(recovering, recovery_rate * DT, max_step)
         next_x = np.clip(self.x + np.clip(self.target_x - self.x, -max_step, max_step),
                          -LANE_LIMIT, LANE_LIMIT)
         close = (gaps < MIN_HEADWAY) | (gaps.T < MIN_HEADWAY)
@@ -1417,9 +1438,12 @@ class Simulation:
             self.target_x[on_pit] = pit_x[on_pit]
         runoff = self.runoff_until > self.time
         spinning = self.spin_until > self.time
+        recovering = self.rejoin_pending & ~spinning
         self.target_x[runoff] = self.runoff_x[runoff]
         target[runoff] = np.minimum(target[runoff], 22.0)
-        target[spinning] = 12.0
+        target[recovering] = REJOIN_SPEED
+        skid_decel = (SPIN_SPEED - REJOIN_SPEED) / SPIN_SECONDS
+        target[spinning] = np.minimum(speed[spinning], np.maximum(REJOIN_SPEED, speed[spinning] - skid_decel * DT))
         rubbing = (self.rub_until > self.time) & race & ~runoff & ~self.rejoin_pending
         self.target_x[rubbing] = self.rub_x[rubbing]
         if np.any(self.rejoin_pending):
@@ -1428,6 +1452,9 @@ class Simulation:
         target[self.retired] = np.where(pulling_off[self.retired], 12.0, 0.0)
         speed_limit = np.where(puncture, PUNCTURE_SPEED, inf)
         speed_limit = np.minimum(speed_limit, np.where(self.repair, 0.45 * self.parameters[:, 0], inf))
+        # An overspeed car first brakes down to the crawl limit using available deceleration.
+        speed_limit[recovering] = np.minimum(speed_limit[recovering],
+                                             np.maximum(REJOIN_SPEED, speed[recovering] - braking[recovering] * DT))
         flag_limit = 0.0 if red else FCY_SPEED if self.time < self.fcy_until else inf
         caution_limit = np.where(local | wreck_yellow, WRECK_LIMIT, inf)
         target = np.minimum(target, np.minimum(speed_limit, np.minimum(flag_limit, caution_limit)))
@@ -1482,6 +1509,7 @@ class Simulation:
                  * (1 - (speed / free_speed)**2))
         reacting = self.grid_car & (self.progress < GRID_LANE_HOLD) & (self.time < self.launch_delay)
         backing = (self.reverse_left > 0) | (self.reverse_speed > 0)
+        power[recovering] = np.minimum(power[recovering], REJOIN_ACCEL)
         power[reacting | backing] = 0.0
         self.throttle = np.clip((target - speed) / np.maximum(power * DT, 0.10), 0, 1)
         self.throttle[reacting] = 0.0
@@ -1491,7 +1519,6 @@ class Simulation:
         coasting = passing & (power < 0)
         change[coasting] = np.minimum(change[coasting], power[coasting] * DT)
         next_speed = np.minimum(speed + change, speed_limit)
-        next_speed[spinning] = np.minimum(12.0, speed_limit[spinning])
         if red:
             next_speed = np.minimum(next_speed, np.maximum(0.0, speed - braking * DT))
         next_speed[self.retired & ~pulling_off] = 0.0
@@ -1554,12 +1581,15 @@ class Simulation:
         self.speed = np.where(safe < advance, np.minimum(next_speed, safe / DT), next_speed)
         self.speed[self.retired & (next_x == self.runoff_x)] = 0.0
         recovering = self.rejoin_pending & (self.spin_until <= self.time)
-        stopped = recovering & (safe <= 1e-9)
-        next_x[stopped] = self.x[stopped]
+        lateral_limit = safe[recovering] * REJOIN_HEADING_SLOPE / LANE_WIDTH
+        next_x[recovering] = self.x[recovering] + np.clip(next_x[recovering] - self.x[recovering],
+                                                         -lateral_limit, lateral_limit)
         merging = recovering & self.rejoin_merging & (np.abs(next_x) < np.abs(self.x))
         starting = merging & (self.no_collision_until == -inf)
         self.no_collision_until[starting] = self.time + REJOIN_GHOST_SECONDS
-        joined = merging & (np.abs(next_x) <= REJOIN_EDGE + 1e-9)
+        aligned = np.abs(next_x - self.x) * LANE_WIDTH <= REJOIN_ALIGNED_SLOPE * safe
+        joined = (recovering & self.rejoin_merging & (np.abs(next_x) <= REJOIN_EDGE + 1e-9)
+                  & (safe > 1e-9) & aligned)
         self.rejoin_pending[joined] = self.rejoin_merging[joined] = False
         self.rejoin_hold_to[joined] = self.progress[joined] + safe[joined] + REJOIN_EDGE_HOLD
         if np.any(backing):

@@ -9,7 +9,8 @@ from sim_core import (
     FCY_SPEED, PUNCTURE_SPEED, REPAIR_SECONDS, PaceMode, Problem,
     BRAKING_EFFICIENCY, CAR_LENGTH, CAR_WIDTH, CLASSES, CRASH_LENGTH, DT, LANE_LIMIT, LOOKAHEAD,
     MAX_LAT_RATE, MIN_HEADWAY, ON_TRACK_LIMIT, PIT_ENTRY, PIT_EXIT, PIT_EXIT_HOLD, PIT_LIMIT,
-    PIT_MERGE_X, PIT_SPEED_LINE,
+    PIT_MERGE_X, PIT_SPEED_LINE, REJOIN_ACCEL, REJOIN_ALIGNED_SLOPE, REJOIN_SPEED, LANE_WIDTH,
+    SPIN_SECONDS, SPIN_SPEED,
     SEGMENTS, TRACK_LENGTH,
     TRACTION_SCRUB, TIRE_SERVICE_SECONDS, PitPhase, Simulation, apex_scalar, braking_target,
     lateral_overlap, mass_scalar, sector_at, thermal_grip, tire_scalar, wear_grip,
@@ -726,7 +727,7 @@ class RaceIncidentTests(unittest.TestCase):
         sim = Simulation(2, 0, seed=42)
         sim.progress[:] = [3000, 2985.7]
         sim.x[:] = sim.runoff_x[:] = 1.85
-        sim.speed[:] = sim.integrated_speed[:] = 7.0
+        sim.speed[:] = sim.integrated_speed[:] = REJOIN_SPEED
         sim.rejoin_pending[:] = True
         sim.step()
         self.assertTrue(sim.rejoin_merging[0])
@@ -807,7 +808,7 @@ class RaceIncidentTests(unittest.TestCase):
         sim.steps = round(8.0 / DT)
         sim.progress[:] = [TRACK_LENGTH + 7, TRACK_LENGTH + 180, TRACK_LENGTH - 30]
         sim.x[:] = [-1.75, 1.75, -0.94]
-        sim.speed[:] = sim.integrated_speed[:] = [7, 7, 65]
+        sim.speed[:] = sim.integrated_speed[:] = [REJOIN_SPEED, REJOIN_SPEED, 65]
         sim.step()
         self.assertEqual(sim.x[0], -1.75)
         self.assertGreater(sim.progress[0], TRACK_LENGTH + 7)
@@ -824,7 +825,7 @@ class RaceIncidentTests(unittest.TestCase):
         self.assertTrue(sim.rejoin_pending[0] and sim.rejoin_merging[0])
         self.assertAlmostEqual(sim.no_collision_until[0], time + 4)
 
-        for _ in range(round(2 / DT)):
+        for _ in range(round(4 / DT)):
             if not sim.rejoin_pending[0]:
                 break
             old_x, old_y = sim.x[0], sim.progress[0]
@@ -849,6 +850,17 @@ class RaceIncidentTests(unittest.TestCase):
         self.assertGreater(sim.progress[0], 3000)
         sim.step()
         self.assertGreater(sim.x[0], -1.75)
+        for _ in range(round(15 / DT)):
+            old_x, old_y, old_speed = sim.x[0], sim.progress[0], sim.speed[0]
+            sim.step()
+            self.assertLessEqual(sim.speed[0], REJOIN_SPEED)
+            self.assertLessEqual(sim.speed[0] - old_speed, REJOIN_ACCEL * DT + 1e-9)
+            if not sim.rejoin_pending[0]:
+                self.assertLessEqual(abs(sim.x[0] - old_x) * LANE_WIDTH,
+                                     (sim.progress[0] - old_y) * REJOIN_ALIGNED_SLOPE + 1e-9)
+                break
+        self.assertFalse(sim.rejoin_pending[0])
+        self.assertAlmostEqual(sim.x[0], -1.0)
 
     def test_recovery_reverses_around_a_blocker_and_preserves_lap_count(self):
         sim = Simulation(3, 0, seed=42, crashes_enabled=True)
@@ -870,7 +882,7 @@ class RaceIncidentTests(unittest.TestCase):
         self.assertLess(sim.progress[0], TRACK_LENGTH + 2)
         self.assertEqual(sim.x[0], 1.85)
         self.assertGreater(sim.reverse_speed[0], 0)
-        sim.step(220)
+        sim.step(round(18 / DT))
         self.assertFalse(sim.rejoin_pending[0])
         self.assertEqual(sim.reverse_speed[0], 0.0)
         self.assertEqual(sim.laps[0], 1)
@@ -905,8 +917,10 @@ class RaceIncidentTests(unittest.TestCase):
                 if kind == "spin":
                     sim.step(round(1 / DT))
                     np.testing.assert_allclose(np.abs(sim.x), 1.75)
-                    np.testing.assert_allclose(sim.speed, 12)
+                    np.testing.assert_allclose(sim.speed, SPIN_SPEED - (SPIN_SPEED - REJOIN_SPEED) / SPIN_SECONDS)
                     np.testing.assert_allclose(sim.damage_grip, 0.88)
+                    sim.step(round((SPIN_SECONDS - 1) / DT))
+                    self.assertTrue(np.all(sim.speed <= REJOIN_SPEED + 1e-9))
                 elif kind == "pileup":
                     self.assertTrue(all(sim.repair & sim.pit_armed))
                     sim.step(round(3 / DT))
