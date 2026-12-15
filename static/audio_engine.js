@@ -3,7 +3,7 @@
 (() => {
   const HORIZON = 220;
   const FADE_START = 110;
-  const COCKPIT_EXTERIOR_GAIN = 0.47;
+  const COCKPIT_EXTERIOR_GAIN = 1.41;
   const ONBOARD_TITLE = /on.?board|in.?car|cockpit|driver.?view|\bpov\b/i;
   const NON_COCKPIT_TITLE = /track.?side|fly.?by|pass.?by|exterior|external|off.?board|gameplay|sim.?racing|gran turismo|assetto corsa|iracing|forza motorsport|le mans ultimate/i;
   const rosterOrder = new Intl.Collator(undefined, { numeric: true });
