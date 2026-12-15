@@ -7,7 +7,7 @@ for ordering and timing. All traffic rules use modular distance on the circuit.
 from collections import deque
 from dataclasses import dataclass
 from enum import IntEnum
-from math import inf, sqrt
+from math import inf, isfinite, sqrt
 import os
 
 import numpy as np
@@ -387,7 +387,12 @@ class Simulation:
     """Own the fleet, update it in fixed 50 ms steps, and expose JSON-ready state."""
 
     def __init__(self, hypercars: int = 12, gt3: int = 16, seed: int | None = None, stint_speed: int = 1,
-                 *, problems_enabled: bool = False, crashes_enabled: bool = False):
+                 *, problems_enabled: bool = False, crashes_enabled: bool = False, hazard_mult: float = 1.0,
+                 tick_observer=None):
+        if not isfinite(hazard_mult) or hazard_mult < 0:
+            raise ValueError("Mechanical hazard multiplier must be finite and nonnegative.")
+        self.hazard_mult = hazard_mult
+        self.tick_observer = tick_observer
         self.problems_enabled = problems_enabled
         self.crashes_enabled = crashes_enabled
         self.set_stint_speed(stint_speed)
@@ -692,7 +697,7 @@ class Simulation:
             eligible = ((self.problem == Problem.NONE) & ~self.retired & (self.pit_phase == PitPhase.RACE)
                         & (self.progress >= GRID_LANE_HOLD) & (self.runoff_until <= self.time))
             cars = np.flatnonzero(eligible)
-            probability = -np.expm1(-MECHANICAL_RATE * DT * self.archetype_factors[cars, 2])
+            probability = -np.expm1(-MECHANICAL_RATE * DT * self.hazard_mult * self.archetype_factors[cars, 2])
             for car in cars[self.rng.random(cars.size) < probability]:
                 outcome = np.searchsorted([0.35, 0.65, 0.85], self.rng.random(), side="right") + 1
                 self._mechanical_event(car, Problem(outcome))
@@ -1033,7 +1038,9 @@ class Simulation:
         ballast_wear = 1.0 + 0.0025 * self.ballast_kg
         wear = WEAR_PER_LAP * ballast_wear * distance / TRACK_LENGTH
         wear += TIRE_SCRUB * overload * DT * self.stint_speed * usage
-        self.tire_wear += wear * self.archetype_factors[:, 1]
+        wear *= self.archetype_factors[:, 1]
+        self.tire_wear += wear
+        return wear
 
     def step(self, count: int = 1):
         """Advance by count fixed physics ticks and return the simulation."""
@@ -1145,6 +1152,10 @@ class Simulation:
         body_gaps = np.where(swept, gaps, inf)
         leader = np.argmin(body_gaps, axis=1)
         headway = body_gaps[rows, leader]
+        observer = self.tick_observer
+        if observer is not None:
+            free_target = target.copy()
+            gt3_blocked = race & ~self.is_gt3 & self.is_gt3[leader] & (headway <= 95) & ~yellow
         congestion = np.zeros(len(y))
         late_reaction = np.zeros(len(y), dtype=bool)
         # Anticipate queues. The separate hard constraint also covers sudden
@@ -1193,6 +1204,11 @@ class Simulation:
         next_speed = np.minimum(speed + change, speed_limit)
         next_speed[spinning] = np.minimum(12.0, speed_limit[spinning])
         next_speed[self.retired & ~pulling_off] = 0.0
+        if observer is not None:
+            free_change = np.clip(free_target - speed, -braking * DT, np.maximum(0, power) * DT)
+            free_change[coasting] = np.minimum(free_change[coasting], power[coasting] * DT)
+            free_speed_step = np.minimum(speed + free_change, speed_limit)
+            free_advance = 0.5 * (np.minimum(speed, speed_limit) + free_speed_step) * DT
 
         over_limit = curve & (next_speed**2 / effective_radius > grip + 1e-10)
         lost_grip = over_limit & (late_pass | self.speed_override) & ~runoff & ~yellow
@@ -1247,11 +1263,18 @@ class Simulation:
         if pit_active:
             limited = (phase == PitPhase.TO_BOX) | (phase == PitPhase.EXIT) | (phase == PitPhase.MERGE)
             self.speed[limited] = np.minimum(self.speed[limited], PIT_LIMIT)
-        self._update_stints(safe, curve, effective_radius, grip)
+        wear = self._update_stints(safe, curve, effective_radius, grip)
         if pit_active:
             self._finish_pit_boundaries(pit_room - safe)
         self.decel = np.maximum(0.0, (initial_speed - self.speed) / DT)
         self.integrated_speed = self.speed.copy()
+        if observer is not None:
+            gt3_blocked &= ~lost_grip & ~runoff & ~spinning & ~self.retired & (self.time >= self.fcy_until)
+            # Equivalent seconds of distance lost this tick against the same
+            # car's target before the following and hard-headway constraints.
+            lost_distance = np.where(gt3_blocked, np.maximum(0, free_advance - safe), 0.0)
+            delay = DT * lost_distance / np.maximum(free_advance, DT)
+            observer(self, safe, delay, wear)
         self.steps += 1
 
     def _time_laps(self, advance):

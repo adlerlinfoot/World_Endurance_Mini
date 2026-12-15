@@ -5,3 +5,4 @@ __pycache__/
 # Local harvested recordings
 static/audio/*.wav
 static/audio/*.tmp
+/results/

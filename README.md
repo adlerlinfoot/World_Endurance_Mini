@@ -49,6 +49,22 @@ Pass an explicit seed to `Simulation(seed=42)` or `race.reset(seed=42)` for repr
 
 Run the headless regression suite with `python -m unittest -v`.
 
+## Monte Carlo report
+
+```sh
+python -m pip install -r requirements.txt
+python run_experiments.py
+```
+
+The runner uses seeds 1000–1029 and a 40-lap winner's distance, with 12 Hypercars, normal stint timing, crashes and mechanical problems enabled. It runs 330 labelled trials and simulates 300 distinct races. The 16-LMGT3 reference race and the 1× hazard reference race share the same configuration at each seed. Sweep B uses 16 LMGT3s and applies the stated ballast to Toyota, BMW and Ferrari. The remaining constructors keep their baseline ballast. Sweep C uses 16 LMGT3s and the baseline BoP. A full run takes several hours at the 50 ms timestep. Completed races are checkpointed under `results/.runs/`. Repeat the same command to resume. Set `--jobs` to control CPU usage.
+
+For a separate pipeline check, use `python run_experiments.py --laps 1 --seeds 1 --output results/smoke`. The three PNGs use 300 dpi. `monte_carlo_summary.csv` has one row per seed and regime, and `lap_telemetry.csv` contains one row per completed timed lap. Blank fields indicate unavailable comparisons. The smoke sample is for validation of the pipeline.
+
+- **Passing delay** is the distance lost while following a GT3, expressed as equivalent seconds at the same car's pre-following speed. The comparison holds the current car state and its lookahead target fixed. It excludes flag neutralization and estimates direct traffic delay.
+- **Finish gap** uses the first and fourth Hypercars' timing-line crossings if both finish on the same lap. The run summary also records the instantaneous gap in metres at the leader's checkered flag. **Tire degradation** sums fractional wear added during a lap in percentage points, including laps with a tire change. Incident and FCY rates use the time up to the leader's checkered flag.
+- **Pre-FCY pit gain** applies to stops entering within 20 seconds before a Full Course Yellow starts, with the car still in the pit cycle when it starts. Pit transit time from entry to exit is adjusted for service duration and compared with nearby Hypercars traversing the same sector under the same flag period. The median matched green-cycle loss in that race is the zero reference. A positive gain means that the pre-FCY cycle lost less time than the green reference.
+- **Podium upset** means a Hypercar starting P7–P12 finished in the top three. An **FCY-associated upset** also requires a measured positive pre-FCY pit gain for that car. The probabilities count races with at least one qualifying upset. They measure an association between timing and finishing position.
+
 ## Manufacturer pace and race incidents
 
 Manufacturer archetypes vary top speed, grip, exit response, wear and mechanical hazard. Porsche 963 and the LMGT3 models without a listed archetype keep the class baseline with seeded driver variation. A car can lift to leave 16 m before a blocked corner approach. Corners that feed a long straight use an earlier brake marker and a slightly lower entry target. PUSH uses more fuel and tires to attack or cover pit laps. SAVE stretches a stint or manages time behind an LMGT3 train.
