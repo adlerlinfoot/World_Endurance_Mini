@@ -47,9 +47,22 @@
   #audio-readout, .radio-status { flex-basis: 100%; min-width: 0; font-size: .68rem; color: var(--muted); }
   .radio-status:has(output:empty):has(a[hidden]) { display: none; }
   .radio-status a { color: var(--blue); margin-left: 5px; }
+  .radio-test { position: relative; }
+  .radio-test summary { cursor: pointer; padding: 4px; color: var(--ink); }
+  .radio-test-panel {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 10;
+    width: min(300px, calc(100vw - 48px)); padding: 10px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 7px;
+    box-shadow: 0 8px 20px #0008; display: grid; gap: 8px;
+  }
+  .radio-test-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
+  .radio-test-controls { display: flex; align-items: center; gap: 8px; }
+  #radio-test-status { min-height: 2em; }
   @media (max-width: 760px) {
     .topbar { flex-wrap: wrap; padding-block: 8px; }
     .audio-pill { order: 3; width: 100%; }
+    .radio-test[open] { flex-basis: 100%; order: 1; }
+    .radio-test-panel { position: static; width: 100%; }
   }
   #status { white-space: nowrap; }
   .dot { display: inline-block; border-radius: 50%; width: 7px; height: 7px; background: var(--orange); }
@@ -230,6 +243,33 @@
     <div class="audio-pill" id="audio-controls" role="group" aria-label="Race audio">
       <button id="audio-toggle" type="button" aria-pressed="false">Sound OFF</button>
       <button id="radio-toggle" type="button" aria-pressed="true">Radio ON</button>
+      <details id="radio-test" class="radio-test">
+        <summary>Radio Test</summary>
+        <div class="radio-test-panel">
+          <strong>Archive audio</strong>
+          <div id="radio-test-clips" class="radio-test-buttons"></div>
+          <div class="radio-test-controls">
+            <label>Position
+              <select id="radio-test-position">
+                <option value="center">Onboard</option>
+                <option value="left">Left · 25 m</option>
+                <option value="right">Right · 25 m</option>
+                <option value="edge">Right · 180 m</option>
+              </select>
+            </label>
+            <button id="radio-test-stop" type="button">Stop</button>
+          </div>
+          <strong>HUD callouts</strong>
+          <div class="radio-test-buttons">
+            <button type="button" data-radio-call="Porsche Curves ahead">Corner</button>
+            <button type="button" data-radio-call="#83 Ferrari 499P · Alongside left">Alongside</button>
+            <button type="button" data-radio-call="#7 Toyota GR010 · Closing from behind">Closing</button>
+            <button type="button" data-radio-call="Blue flag advisory · #8 Toyota GR010 · #7 Toyota GR010 lapping">Blue flag</button>
+            <button type="button" data-radio-call="Full course yellow · 80 km/h">FCY</button>
+          </div>
+          <output id="radio-test-status" aria-live="polite"></output>
+        </div>
+      </details>
       <select id="audio-focus" aria-label="Onboard car"><option value="">P1 overall</option></select>
       <label class="audio-volume">Vol <input id="audio-volume" type="range" aria-label="Master volume" min="0" max="1" step="0.01" value="0.55"></label>
       <output id="audio-readout" class="mono" aria-live="off">Onboard — · Proximity 0</output>

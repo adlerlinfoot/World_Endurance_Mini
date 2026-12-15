@@ -377,7 +377,7 @@
   }
 
   class TeamRadio {
-    constructor(root) {
+    constructor(root, ensureSound) {
       this.button = root.querySelector("#radio-toggle");
       this.readout = root.querySelector("#radio-readout");
       this.link = root.querySelector("#radio-source");
@@ -385,6 +385,22 @@
       this.ready = [];
       this.lastCalls = new Map();
       this.lastClips = new Map();
+      this.test = root.querySelector("#radio-test");
+      this.testClips = root.querySelector("#radio-test-clips");
+      this.testPosition = root.querySelector("#radio-test-position");
+      this.testStatus = root.querySelector("#radio-test-status");
+      this.testRequest = 0;
+      this.test.addEventListener("toggle", () => {
+        if (this.test.open) this.showTestClips(ensureSound);
+        else this.stopPreview();
+      });
+      root.querySelector("#radio-test-stop").onclick = () => this.stopPreview();
+      for (const button of this.test.querySelectorAll("[data-radio-call]")) {
+        button.onclick = () => {
+          this.stopPreview();
+          this.testStatus.textContent = button.dataset.radioCall;
+        };
+      }
       this.button.onclick = () => {
         this.enabled = !this.enabled;
         this.button.textContent = this.enabled ? "Radio ON" : "Radio OFF";
@@ -393,24 +409,79 @@
       };
     }
 
+    clips() {
+      this.catalog ??= fetch("/static/audio/radio_manifest.json")
+        .then(response => response.ok ? response.json() : {})
+        .then(({ clips = [] }) => clips)
+        .catch(() => []);
+      return this.catalog;
+    }
+
+    async showTestClips(ensureSound) {
+      if (this.testClips.childElementCount) return;
+      this.testClips.textContent = "Loading clips…";
+      const clips = await this.clips();
+      this.testClips.textContent = clips.length ? "" : "Archive clips unavailable";
+      const names = { box: "Box, box", traffic: "Traffic", yellow: "Local yellow" };
+      for (const clip of clips) {
+        const button = document.createElement("button");
+        button.type = "button";
+        const number = clip.number ? ` #${clip.number}` : "";
+        button.textContent = `${names[clip.kind] ?? clip.kind} · ${clip.year}${number}`;
+        button.onclick = () => this.preview(clip, button.textContent, ensureSound);
+        this.testClips.append(button);
+      }
+    }
+
+    stopPreview() {
+      this.testRequest++;
+      if (this.ctx) this.stop(this.ctx.currentTime, "previewVoice");
+      this.testStatus.textContent = "";
+    }
+
+    async preview(clip, title, ensureSound) {
+      this.stopPreview();
+      const request = this.testRequest;
+      this.testStatus.textContent = "Loading recording…";
+      const soundReady = await ensureSound();
+      if (request !== this.testRequest) return;
+      if (!soundReady) {
+        this.testStatus.textContent = "Audio unavailable";
+        return;
+      }
+      const buffer = await this.samples.read(clip);
+      if (request !== this.testRequest) return;
+      if (!buffer) {
+        this.testStatus.textContent = "Recording unavailable. Run harvest_wec_radio.py and refresh.";
+        return;
+      }
+      const positions = {
+        center: { d: 0, pan: 0 }, left: { d: 25, pan: -0.75 },
+        right: { d: 25, pan: 0.75 }, edge: { d: 180, pan: 0.75 },
+      };
+      const now = this.ctx.currentTime;
+      this.stop(now);
+      this.link.hidden = true;
+      this.testStatus.textContent = title;
+      this.start({ ...clip, buffer }, positions[this.testPosition.value], now, "previewVoice");
+    }
+
     prepare(samples, bus) {
       this.ctx = samples.ctx;
       this.bus = bus;
-      fetch("/static/audio/radio_manifest.json")
-        .then(response => response.ok ? response.json() : {})
-        .then(({ clips = [] }) => Promise.all(clips.map(async clip => {
-          const buffer = await samples.read(clip);
-          if (buffer) this.ready.push({ ...clip, buffer });
-        })))
-        .catch(() => {});
+      this.samples = samples;
+      this.clips().then(clips => Promise.all(clips.map(async clip => {
+        const buffer = await samples.read(clip);
+        if (buffer) this.ready.push({ ...clip, buffer });
+      }))).catch(() => {});
     }
 
-    stop(now) {
-      if (!this.voice) return;
-      const { source, gain } = this.voice;
+    stop(now, slot = "voice") {
+      if (!this[slot]) return;
+      const { source, gain } = this[slot];
       target(gain.gain, 0, now, 0.055);
       source.stop(now + 0.24);
-      this.voice = null;
+      this[slot] = null;
     }
 
     clear() {
@@ -423,7 +494,7 @@
       this.link.hidden = true;
     }
 
-    start(clip, item, now) {
+    start(clip, item, now, slot = "voice") {
       const source = this.ctx.createBufferSource();
       const gain = this.ctx.createGain();
       const stereo = this.ctx.createStereoPanner();
@@ -432,15 +503,16 @@
       stereo.pan.value = item.pan;
       source.connect(stereo).connect(gain).connect(this.bus);
       const voice = { source, gain, stereo, carId: item.car?.id, station: item.station, pan: item.pan };
-      this.voice = voice;
+      this[slot] = voice;
       source.onended = () => {
         source.disconnect();
         stereo.disconnect();
         gain.disconnect();
-        if (this.voice === voice) this.voice = null;
+        if (this[slot] === voice) this[slot] = null;
       };
       target(gain.gain, this.level(item.d), now);
       source.start(now);
+      if (slot === "previewVoice") return;
       this.lastClips.set(clip.file, now);
       this.nextClip = now + clip.buffer.duration + 3.5;
       this.link.href = `https://www.youtube.com/watch?v=${clip.video}&t=${Math.floor(clip.start)}s`;
@@ -477,7 +549,7 @@
         this.displayUntil = now + 3.5;
         this.lastCalls.set(next.key, now);
       }
-      if (this.voice || now < (this.nextClip ?? 0) || state.suspension_remaining > 0) return;
+      if (this.voice || this.previewVoice || now < (this.nextClip ?? 0) || state.suspension_remaining > 0) return;
 
       const racers = [{ car: focus, d: 0, ds: 0, pan: 0 }, ...neighbors];
       const available = this.ready.filter(clip => now - (this.lastClips.get(clip.file) ?? -Infinity) > 55);
@@ -503,7 +575,10 @@
       this.volume = root.querySelector("#audio-volume");
       this.selector = root.querySelector("#audio-focus");
       this.readout = root.querySelector("#audio-readout");
-      this.radio = new TeamRadio(root);
+      this.radio = new TeamRadio(root, async () => {
+        if (!this.enabled) await this.setSound(true);
+        return this.enabled && this.ctx?.state === "running";
+      });
       this.toggle.onclick = () => this.setSound(!this.enabled);
       this.volume.oninput = () => this.applyVolume();
       this.drives = new Map();
@@ -550,6 +625,7 @@
         this.enabled = enabled;
         this.applyVolume();
         if (!enabled) {
+          this.radio.stopPreview();
           this.releaseAll(this.ctx.currentTime);
           this.suspendTimer = setTimeout(() => {
             if (!this.enabled) this.ctx.suspend().catch(() => {});
