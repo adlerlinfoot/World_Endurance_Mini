@@ -55,7 +55,11 @@
     background: var(--panel); border: 1px solid var(--border); border-radius: 7px;
     box-shadow: 0 8px 20px #0008; display: grid; gap: 8px;
   }
-  .radio-test-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
+  .radio-test-buttons { display: flex; flex-wrap: wrap; gap: 4px; max-height: 225px; overflow-y: auto; }
+  .radio-test-panel input[type=search] {
+    width: 100%; min-height: 26px; padding: 4px 6px; color: var(--ink);
+    background: #131b25; border: 1px solid var(--border); border-radius: 4px;
+  }
   .radio-test-controls { display: flex; align-items: center; gap: 8px; }
   #radio-test-status { min-height: 2em; }
   @media (max-width: 760px) {
@@ -246,7 +250,8 @@
       <details id="radio-test" class="radio-test">
         <summary>Radio Test</summary>
         <div class="radio-test-panel">
-          <strong>Archive audio</strong>
+          <strong>Le Mans radio archive</strong>
+          <input id="radio-test-filter" type="search" placeholder="Filter by team, car, year or call" aria-label="Filter Le Mans team radio">
           <div id="radio-test-clips" class="radio-test-buttons"></div>
           <div class="radio-test-controls">
             <label>Position
@@ -259,10 +264,8 @@
             </label>
             <button id="radio-test-stop" type="button">Stop</button>
           </div>
-          <strong>HUD callouts · Race footage</strong>
-          <div id="radio-test-footage" class="radio-test-buttons"></div>
           <output id="radio-test-status" aria-live="polite"></output>
-          <a id="radio-test-source" target="_blank" rel="noopener noreferrer" hidden>View source footage</a>
+          <a id="radio-test-source" target="_blank" rel="noopener noreferrer" hidden>View source</a>
         </div>
       </details>
       <select id="audio-focus" aria-label="Onboard car"><option value="">P1 overall</option></select>

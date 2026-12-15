@@ -114,10 +114,10 @@ A run looks for onboard sources, rejects unsuitable titles and durations in auto
 
 With sound enabled, **Radio ON** shows corner approaches, nearby traffic, pit calls and current flags for the selected onboard car. The blue flag advisory uses same-class lap gaps and closing speed. It does not alter race control or driving physics.
 
-The radio plays timestamped archive excerpts when the corresponding cars and situations are nearby. Clips come from the [2025 FIA WEC Full Access](https://www.youtube.com/watch?v=rBEVM5znQZA) and [2026 FIA WEC Best Team Radio Moments](https://www.youtube.com/watch?v=t8jPvOWCHZo). Each excerpt links to its source in the dashboard. Run the radio harvester once to install the local recordings. It uses the same yt-dlp and FFmpeg setup as the engine harvester.
+The radio plays timestamped archive excerpts when the corresponding cars and situations are nearby. The recordings favor driver and engineer exchanges from [Ferrari’s 2025 Le Mans film](https://www.youtube.com/watch?v=1TYSo_a8dAw), [Ferrari’s 2026 Le Mans film](https://www.youtube.com/watch?v=EWNlxH3G5LA), the [2025 FIA WEC Full Access episode](https://www.youtube.com/watch?v=rBEVM5znQZA), and the [2026 FIA WEC team-radio reel](https://www.youtube.com/watch?v=t8jPvOWCHZo).
 
-HUD callouts can also cue short broadcast excerpts from the [2026 FIA WEC race highlights](https://www.youtube.com/watch?v=YW8xcqwmrEI). The live HUD describes the simulated race, while the source link identifies the historical audio. The lapped-traffic excerpt accompanies blue-flag advisories. A callout stays on screen when there is no suitable clip. Radio transmissions open with a short squelch click. **Radio Test** lets you preview both team radio and race footage while paused.
+A callout stays on screen when there is no matching transmission. The corner and blue-flag displays use the current simulation, while the source link identifies historical audio. Radio transmissions open with a short squelch click. **Radio Test** can filter the complete archive by team, car, year, or call while paused. Run the radio harvester once to install the local WAVs. It uses the same yt-dlp and FFmpeg setup as the engine harvester.
 
 ```powershell
-python harvest_wec_radio.py
+python harvest_wec_radio.py --missing-only
 ```

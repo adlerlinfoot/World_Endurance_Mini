@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--ffmpeg", default=shutil.which("ffmpeg"))
     parser.add_argument("--source", action="append", default=[], metavar="VIDEO_ID=PATH",
                         help="reuse a full-length local copy of the source recording")
+    parser.add_argument("--missing-only", action="store_true", help="skip clips already installed")
     args = parser.parse_args()
     if not args.ffmpeg:
         parser.error("Install FFmpeg or supply its executable with --ffmpeg.")
@@ -31,6 +32,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="wec-radio-") as directory:
         temp = Path(directory)
         for clip in clips:
+            output = AUDIO_DIR / clip["file"]
+            if args.missing_only and output.is_file():
+                continue
             video = clip["video"]
             if video not in sources:
                 runtime = ["--js-runtimes", "node"] if shutil.which("node") else []
@@ -48,7 +52,6 @@ def main():
                 "loudnorm=I=-19:TP=-2:LRA=7,"
                 f"afade=t=in:d=0.025,afade=t=out:st={duration - 0.04:.3f}:d=0.04"
             )
-            output = AUDIO_DIR / clip["file"]
             pending = output.with_suffix(".tmp")
             try:
                 subprocess.run([

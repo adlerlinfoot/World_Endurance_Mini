@@ -336,8 +336,11 @@
       if (distance >= -(zone.downstream ?? 75) && distance <= (zone.upstream ?? 140)) {
         const origin = neighbors.find(item => item.car.id === zone.car_id);
         const emitter = origin ?? { d: Math.abs(distance), pan: 0, station: zone.y };
-        calls.push(call("yellow", `yellow:${zone.car_id ?? Math.round(zone.y / 50)}`,
-          `Yellow flag · ${sector(zone.y)?.name ?? "Caution ahead"}`, emitter));
+        const corner = sector(zone.y)?.name;
+        calls.push({
+          ...call("yellow", `yellow:${zone.car_id ?? Math.round(zone.y / 50)}`,
+            `Yellow flag · ${corner ?? "Caution ahead"}`, emitter), corner,
+        });
         break;
       }
     }
@@ -345,9 +348,24 @@
     const racers = [{ car: focus, d: 0, ds: 0, dv: 0, pan: 0 }, ...neighbors];
     for (const emitter of racers) {
       const { car } = emitter;
-      if (!(car.pit_phase === "entry" || car.pit_armed && car.pit_phase === "race"
-        && wrap(track.pit.entry - car.y) <= 350)) continue;
-      calls.push(call("box", `box:${car.id}:${car.pit_stops}`, `${carName(car)} · Box, box`, emitter));
+      if (car.pit_phase === "entry" || car.pit_armed && car.pit_phase === "race"
+        && wrap(track.pit.entry - car.y) <= 350) {
+        calls.push(call("box", `box:${car.id}:${car.pit_stops}`, `${carName(car)} · Box, box`, emitter));
+      }
+      const problem = { PUNCTURE: ["puncture", "Puncture"], HYBRID_RESET: ["reset", "Power cycle"],
+        BRAKE_FADE: ["problem", "Brake trouble"] }[car.problem];
+      if (problem) {
+        const [cue, label] = problem;
+        calls.push({ ...call("problem", `problem:${car.id}:${cue}`, `${carName(car)} · ${label}`, emitter),
+          cue, problem: car.problem });
+      }
+      if (car.spin_remaining > 0 || car.rejoin_state) {
+        calls.push(call("incident", `incident:${car.id}`, `${carName(car)} · Recovering`, emitter));
+      }
+      if (car.pit_phase === "race" && ["PUSH", "SAVE"].includes(car.pace_mode)) {
+        const cue = car.pace_mode.toLowerCase();
+        calls.push({ ...call("pace", `pace:${car.id}:${cue}`, `${carName(car)} · ${car.pace_mode}`, emitter), cue });
+      }
     }
 
     if (!focus.pit_phase || focus.pit_phase === "race") {
@@ -368,18 +386,22 @@
           calls.push(call("blue", `blue:${yielding.id}:${passing.id}`,
             `Blue flag advisory · ${carName(yielding)} · ${carName(passing)} lapping`, item));
         } else {
-          calls.push({
-            ...call("traffic", `traffic:${car.id}:${place}`, `${carName(car)} · ${place}`, item),
-            footageCue: alongside ? "alongside" : "closing",
-          });
+          calls.push(call("traffic", `traffic:${car.id}:${place}`, `${carName(car)} · ${place}`, item));
         }
       }
       const corner = segments.find(s => s.kind === "CORNER" && wrap(s.start - position) <= 135);
-      if (corner) calls.push({
-        ...call("corner", `corner:${corner.start}`, `${corner.name} ahead`), corner: corner.name,
-      });
+      if (corner) calls.push(call("corner", `corner:${corner.start}`, `${corner.name} ahead`));
     }
     return calls;
+  }
+
+  const RADIO_PRIORITY = { red: 0, fcy: 1, yellow: 2, blue: 3, problem: 4, incident: 5, box: 6,
+    traffic: 7, corner: 8, pace: 9 };
+
+  function matchesRadioCar(clip, car) {
+    if (!clip.number && !clip.make) return true;
+    return Boolean(car && car.class === "HY" && (!clip.number || car.number === clip.number) &&
+      (!clip.make || make(car) === clip.make));
   }
 
   class TeamRadio {
@@ -388,12 +410,12 @@
       this.readout = root.querySelector("#radio-readout");
       this.link = root.querySelector("#radio-source");
       this.enabled = true;
-      this.ready = [];
+      this.recordings = new Map();
       this.lastCalls = new Map();
       this.lastClips = new Map();
       this.test = root.querySelector("#radio-test");
       this.testClips = root.querySelector("#radio-test-clips");
-      this.testFootage = root.querySelector("#radio-test-footage");
+      this.testFilter = root.querySelector("#radio-test-filter");
       this.testPosition = root.querySelector("#radio-test-position");
       this.testStatus = root.querySelector("#radio-test-status");
       this.testSource = root.querySelector("#radio-test-source");
@@ -402,6 +424,7 @@
         if (this.test.open) this.showTestClips(ensureSound);
         else this.stopPreview();
       });
+      this.testFilter.oninput = () => this.showTestClips(ensureSound);
       root.querySelector("#radio-test-stop").onclick = () => this.stopPreview();
       this.button.onclick = () => {
         this.enabled = !this.enabled;
@@ -420,21 +443,24 @@
     }
 
     async showTestClips(ensureSound) {
-      if (this.testLoaded) return;
-      this.testLoaded = true;
-      this.testClips.textContent = "Loading clips…";
+      if (!this.catalog) this.testClips.textContent = "Loading clips…";
       const clips = await this.clips();
-      this.testClips.textContent = clips.some(clip => !clip.footage) ? "" : "Archive clips unavailable";
-      this.testFootage.textContent = clips.some(clip => clip.footage) ? "" : "Race footage clips unavailable";
+      const words = this.testFilter.value.toLowerCase().trim().split(/\s+/);
       const names = { box: "Box, box", traffic: "Traffic", yellow: "Local yellow" };
+      const buttons = [];
       for (const clip of clips) {
+        const number = clip.number ? ` #${clip.number}` : "";
+        const title = `${clip.label ?? names[clip.kind] ?? clip.kind} · ${clip.year}${number}`;
+        const search = `${title} ${clip.team ?? ""} ${clip.kind}`.toLowerCase();
+        if (!words.every(word => search.includes(word))) continue;
         const button = document.createElement("button");
         button.type = "button";
-        const number = clip.number ? ` #${clip.number}` : "";
-        button.textContent = `${clip.label ?? names[clip.kind] ?? clip.kind} · ${clip.year}${number}`;
-        button.onclick = () => this.preview(clip, button.textContent, ensureSound);
-        (clip.footage ? this.testFootage : this.testClips).append(button);
+        button.textContent = title;
+        button.title = clip.team ?? "Le Mans team radio";
+        button.onclick = () => this.preview(clip, title, ensureSound);
+        buttons.push(button);
       }
+      this.testClips.replaceChildren(...(buttons.length ? buttons : [clips.length ? "No matching clips" : "Archive unavailable"]));
     }
 
     stopPreview() {
@@ -510,10 +536,7 @@
       this.ctx = samples.ctx;
       this.bus = bus;
       this.samples = samples;
-      this.clips().then(clips => Promise.all(clips.map(async clip => {
-        const buffer = await samples.read(clip);
-        if (buffer) this.ready.push({ ...clip, buffer });
-      }))).catch(() => {});
+      this.clips().then(clips => { this.liveCatalog = clips; });
     }
 
     stop(now, slot = "voice") {
@@ -557,13 +580,51 @@
       this.lastClips.set(clip.file, now);
       this.nextClip = now + clip.buffer.duration + 3.5;
       this.link.href = this.sourceURL(clip);
-      this.link.textContent = clip.footage ? `Race footage · ${clip.year}`
-        : `Archive · ${clip.year}${clip.number ? ` #${clip.number} ${clip.team}` : " FIA WEC"}`;
+      this.link.textContent = `Radio archive · ${clip.year}${clip.number ? ` #${clip.number}` : ""} ${clip.team ?? "FIA WEC"}`;
       this.link.hidden = false;
     }
 
     level(distance) {
       return RADIO_GAIN * (attenuation(distance) / 0.62) ** 0.60;
+    }
+
+    playLiveClip(calls, racers, now) {
+      const current = calls[0];
+      if (!current || !this.liveCatalog) return;
+      const candidates = [];
+      for (const clip of this.liveCatalog) {
+        const last = this.lastClips.get(clip.file) ?? -Infinity;
+        if (now - last <= 55 || this.recordings.get(clip.file)?.missing) continue;
+        const call = calls.find(item => item.kind === current.kind &&
+          (clip.kind === item.kind || clip.kind === item.cue) &&
+          (!clip.corner || clip.corner === item.corner) &&
+          (!clip.problem || clip.problem === item.problem) &&
+          matchesRadioCar(clip, item.kind === "yellow" ? racers[0].car : item.emitter?.car));
+        let emitter = call && clip.kind === "yellow" && clip.number ? racers[0] : call?.emitter;
+        if (clip.kind === "traffic" && clip.trafficNumber) {
+          if (RADIO_PRIORITY[current.kind] < RADIO_PRIORITY.traffic) continue;
+          emitter = racers.find(item => matchesRadioCar(clip, item.car) && racers.some(other =>
+            other.car.class === "HY" && other.car.number === clip.trafficNumber &&
+            other.ds - item.ds >= -9 && other.ds - item.ds <= 65));
+        }
+        if (!emitter || emitter.d >= HORIZON) continue;
+        candidates.push({ clip, last, emitter });
+      }
+      candidates.sort((a, b) => a.last - b.last || Number(Boolean(b.clip.number)) - Number(Boolean(a.clip.number))
+        || a.emitter.d - b.emitter.d);
+      if (!candidates.length) return;
+      const { clip, emitter } = candidates[0];
+      const audio = this.recordings.get(clip.file);
+      if (audio?.buffer) {
+        this.start({ ...clip, buffer: audio.buffer }, emitter, now);
+      } else if (!audio) {
+        const pending = {};
+        this.recordings.set(clip.file, pending);
+        this.samples.read(clip).then(buffer => {
+          pending.buffer = buffer;
+          pending.missing = !buffer;
+        });
+      }
     }
 
     update(focus, neighbors, track, state, now) {
@@ -581,38 +642,20 @@
         target(stereo.pan, item?.pan ?? pan, now);
       }
       const calls = raceCalls(focus, neighbors, track, state);
-      const priority = { red: 0, fcy: 1, yellow: 2, blue: 3, box: 4, traffic: 5, corner: 6 };
-      calls.sort((a, b) => priority[a.kind] - priority[b.kind]);
+      calls.sort((a, b) => RADIO_PRIORITY[a.kind] - RADIO_PRIORITY[b.kind]);
       if (now >= (this.displayUntil ?? 0) && this.readout.textContent) this.readout.textContent = "";
       const next = calls.find(call => now - (this.lastCalls.get(call.key) ?? -Infinity) > 24);
-      const show = next && (now >= (this.displayUntil ?? 0) || priority[next.kind] < this.displayPriority);
+      const show = next && (now >= (this.displayUntil ?? 0) || RADIO_PRIORITY[next.kind] < this.displayPriority);
       if (show) {
         this.readout.textContent = next.text;
-        this.displayPriority = priority[next.kind];
+        this.displayPriority = RADIO_PRIORITY[next.kind];
         this.displayUntil = now + 3.5;
         this.lastCalls.set(next.key, now);
       }
       if (this.voice || this.previewVoice || now < (this.nextClip ?? 0) || state.suspension_remaining > 0) return;
 
       const racers = [{ car: focus, d: 0, ds: 0, pan: 0 }, ...neighbors];
-      const available = this.ready.filter(clip => now - (this.lastClips.get(clip.file) ?? -Infinity) > 55);
-      for (const kind of ["yellow", "box", "traffic"]) {
-        for (const clip of available.filter(clip => clip.kind === kind)) {
-          const emitter = kind === "yellow" ? calls.find(call => call.kind === "yellow")?.emitter
-            : racers.find(item => item.car.class === "HY" && item.car.number === clip.number);
-          if (!emitter || emitter.d >= HORIZON) continue;
-          if (kind === "box" && !calls.some(call => call.kind === "box" && call.emitter.car.id === emitter.car.id)) continue;
-          if (kind === "traffic" && (priority[calls[0]?.kind] < priority.traffic ||
-            !racers.some(item => item.car.class === "HY" && item.car.number === clip.trafficNumber &&
-              item.ds - emitter.ds >= -9 && item.ds - emitter.ds <= 65))) continue;
-          this.start(clip, emitter, now);
-          return;
-        }
-      }
-      const current = calls[0];
-      const footage = current && available.find(clip => clip.footage &&
-        clip.kind === (current.footageCue ?? current.kind) && (!clip.corner || clip.corner === current.corner));
-      if (footage) this.start(footage, current.emitter ?? { d: 0, pan: 0 }, now);
+      this.playLiveClip(calls, racers, now);
     }
   }
 
