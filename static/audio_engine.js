@@ -191,7 +191,7 @@
 
     read(clip) {
       const file = clip?.file;
-      if (typeof file !== "string" || !/^[a-z0-9_-]+\.wav$/i.test(file)) return Promise.resolve(null);
+      if (typeof file !== "string" || !/^[a-z0-9_-]+\.(wav|mp3)$/i.test(file)) return Promise.resolve(null);
       if (!this.files.has(file)) {
         const decoded = fetch("/static/audio/" + file)
           .then(r => r.ok ? r.arrayBuffer() : null)
@@ -390,6 +390,7 @@
       this.testClips = root.querySelector("#radio-test-clips");
       this.testPosition = root.querySelector("#radio-test-position");
       this.testStatus = root.querySelector("#radio-test-status");
+      this.volume = root.querySelector("#audio-volume");
       this.testRequest = 0;
       this.test.addEventListener("toggle", () => {
         if (this.test.open) this.showTestClips(ensureSound);
@@ -397,10 +398,9 @@
       });
       root.querySelector("#radio-test-stop").onclick = () => this.stopPreview();
       for (const button of this.test.querySelectorAll("[data-radio-call]")) {
-        button.onclick = () => {
-          this.stopPreview();
-          this.testStatus.textContent = button.dataset.radioCall;
-        };
+        button.onclick = () => this.preview(
+          { file: `hud_${button.dataset.radioPreview}.mp3` }, button.dataset.radioCall, ensureSound, true,
+        );
       }
       this.button.onclick = () => {
         this.enabled = !this.enabled;
@@ -437,10 +437,75 @@
     stopPreview() {
       this.testRequest++;
       if (this.ctx) this.stop(this.ctx.currentTime, "previewVoice");
+      this.stopSpeech(true);
       this.testStatus.textContent = "";
     }
 
-    async preview(clip, title, ensureSound) {
+    speak(text, preview = false) {
+      const synth = globalThis.speechSynthesis;
+      if (!synth || !globalThis.SpeechSynthesisUtterance || this.speech) return false;
+      const spoken = text.replace(/#(\d+)/g, (_, number) => `car ${[...number].join(" ")}`)
+        .replace(/km\/h/g, "kilometers per hour").replaceAll("·", ", ");
+      const utterance = new SpeechSynthesisUtterance(spoken);
+      const english = synth.getVoices().filter(voice => voice.localService && /^en\b/i.test(voice.lang));
+      const voice = english.find(voice => voice.lang === "en-GB") ?? english[0];
+      if (voice) utterance.voice = voice;
+      utterance.lang = voice?.lang ?? "en-US";
+      utterance.rate = 1.08;
+      utterance.volume = Number(this.volume.value);
+      const speech = { preview, utterance };
+      this.speech = speech;
+      utterance.onstart = () => {
+        if (this.speech === speech) this.squelch(this.ctx.currentTime);
+      };
+      utterance.onend = () => {
+        if (this.speech === speech) this.speech = null;
+      };
+      utterance.onerror = () => {
+        if (this.speech !== speech) return;
+        this.speech = null;
+        if (preview) this.testStatus.textContent = `${text} · Speech unavailable`;
+      };
+      synth.speak(utterance);
+      return true;
+    }
+
+    stopSpeech(preview) {
+      if (this.speech?.preview !== preview) return;
+      this.speech = null;
+      globalThis.speechSynthesis.cancel();
+    }
+
+    squelch(now, distance = 0, pan = 0) {
+      const ctx = this.ctx;
+      if (!this.squelchBuffer) {
+        const buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.038), ctx.sampleRate);
+        const samples = buffer.getChannelData(0);
+        for (let i = 0; i < samples.length; i++) {
+          const t = i / samples.length;
+          samples[i] = (2 * Math.random() - 1) * Math.min(t / 0.085, 1) * (1 - t) ** 3;
+        }
+        this.squelchBuffer = buffer;
+      }
+      const source = ctx.createBufferSource(), filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain(), stereo = ctx.createStereoPanner();
+      source.buffer = this.squelchBuffer;
+      filter.type = "bandpass";
+      filter.frequency.value = 1650;
+      filter.Q.value = 1.1;
+      gain.gain.value = 0.12 * this.level(distance) / RADIO_GAIN;
+      stereo.pan.value = pan;
+      source.connect(filter).connect(gain).connect(stereo).connect(this.bus);
+      source.onended = () => {
+        source.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+        stereo.disconnect();
+      };
+      source.start(now);
+    }
+
+    async preview(clip, title, ensureSound, callout = false) {
       this.stopPreview();
       const request = this.testRequest;
       this.testStatus.textContent = "Loading recording…";
@@ -452,7 +517,7 @@
       }
       const buffer = await this.samples.read(clip);
       if (request !== this.testRequest) return;
-      if (!buffer) {
+      if (!buffer && !callout) {
         this.testStatus.textContent = "Recording unavailable. Run harvest_wec_radio.py and refresh.";
         return;
       }
@@ -462,9 +527,11 @@
       };
       const now = this.ctx.currentTime;
       this.stop(now);
+      this.stopSpeech(false);
       this.link.hidden = true;
       this.testStatus.textContent = title;
-      this.start({ ...clip, buffer }, positions[this.testPosition.value], now, "previewVoice");
+      if (buffer) this.start({ ...clip, buffer }, positions[this.testPosition.value], now, "previewVoice");
+      else if (!this.speak(title, true)) this.testStatus.textContent = `${title} · Speech unavailable`;
     }
 
     prepare(samples, bus) {
@@ -487,6 +554,7 @@
 
     clear() {
       if (this.ctx) this.stop(this.ctx.currentTime);
+      this.stopSpeech(false);
       this.lastCalls.clear();
       this.lastClips.clear();
       this.displayUntil = 0;
@@ -512,7 +580,8 @@
         if (this[slot] === voice) this[slot] = null;
       };
       target(gain.gain, this.level(item.d), now);
-      source.start(now);
+      this.squelch(now, item.d, item.pan);
+      source.start(now + 0.036);
       if (slot === "previewVoice") return;
       this.lastClips.set(clip.file, now);
       this.nextClip = now + clip.buffer.duration + 3.5;
@@ -544,16 +613,19 @@
       calls.sort((a, b) => priority[a.kind] - priority[b.kind]);
       if (now >= (this.displayUntil ?? 0) && this.readout.textContent) this.readout.textContent = "";
       const next = calls.find(call => now - (this.lastCalls.get(call.key) ?? -Infinity) > 24);
-      if (next && (now >= (this.displayUntil ?? 0) || priority[next.kind] < this.displayPriority)) {
+      const show = next && (now >= (this.displayUntil ?? 0) || priority[next.kind] < this.displayPriority);
+      if (show) {
         this.readout.textContent = next.text;
         this.displayPriority = priority[next.kind];
         this.displayUntil = now + 3.5;
         this.lastCalls.set(next.key, now);
       }
-      if (this.voice || this.previewVoice || now < (this.nextClip ?? 0) || state.suspension_remaining > 0) return;
+      if (this.voice || this.previewVoice || this.speech) return;
+      const canPlayClip = now >= (this.nextClip ?? 0) && !state.suspension_remaining;
 
       const racers = [{ car: focus, d: 0, ds: 0, pan: 0 }, ...neighbors];
-      const available = this.ready.filter(clip => now - (this.lastClips.get(clip.file) ?? -Infinity) > 55);
+      const available = canPlayClip ?
+        this.ready.filter(clip => now - (this.lastClips.get(clip.file) ?? -Infinity) > 55) : [];
       for (const kind of ["yellow", "box", "traffic"]) {
         for (const clip of available.filter(clip => clip.kind === kind)) {
           const emitter = kind === "yellow" ? calls.find(call => call.kind === "yellow")?.emitter
@@ -567,6 +639,7 @@
           return;
         }
       }
+      if (show) this.speak(next.text);
     }
   }
 
@@ -878,6 +951,7 @@
           if (this.listener !== focus.id) {
             this.passes.clear();
             this.radio.stop(now);
+            this.radio.stopSpeech(false);
             this.listener = focus.id;
           }
           this.blendOnboard(focus, drive, paused, now);

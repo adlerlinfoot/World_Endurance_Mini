@@ -114,7 +114,9 @@ A run looks for onboard sources, rejects unsuitable titles and durations in auto
 
 With sound enabled, **Radio ON** shows corner approaches, nearby traffic, pit calls and current flags for the selected onboard car. The blue flag advisory uses same-class lap gaps and closing speed. It does not alter race control or driving physics.
 
-The radio also plays timestamped archive excerpts when the corresponding cars and situations are nearby. Clips come from the [2025 FIA WEC Full Access](https://www.youtube.com/watch?v=rBEVM5znQZA) and [2026 FIA WEC Best Team Radio Moments](https://www.youtube.com/watch?v=t8jPvOWCHZo). Each excerpt links to its source in the dashboard. Run the radio harvester once to install the local recordings. It uses the same yt-dlp and FFmpeg setup as the engine harvester. Callouts without a matching clip appear as text.
+The radio plays timestamped archive excerpts when the corresponding cars and situations are nearby. Clips come from the [2025 FIA WEC Full Access](https://www.youtube.com/watch?v=rBEVM5znQZA) and [2026 FIA WEC Best Team Radio Moments](https://www.youtube.com/watch?v=t8jPvOWCHZo). Each excerpt links to its source in the dashboard. Run the radio harvester once to install the local recordings. It uses the same yt-dlp and FFmpeg setup as the engine harvester.
+
+The browser reads live HUD callouts aloud when no matching archive clip plays and a speech voice is available. Radio transmissions open with a short squelch click. **Radio Test** includes archive recordings and bundled synthetic HUD previews that also play while the race is paused.
 
 ```powershell
 python harvest_wec_radio.py
