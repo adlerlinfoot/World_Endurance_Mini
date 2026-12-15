@@ -1085,6 +1085,45 @@ function carDot(ctx, car, x, y, scale, radius) {
   ctx.restore();
 }
 
+function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  if (car.dnf) ctx.globalAlpha *= 0.55;
+  ctx.scale(lengthScale * (car.class === "HY" ? 0.5 : 6.25 / 11.5), widthScale);
+  ctx.fillStyle = "#090c10";
+  ctx.fillRect(-5.4, -3.7, 10.4, 7.4);
+  if (car.class === "HY") {
+    polygon(ctx, [[-6, -2.9], [3.5, -3.1], [6.4, -2.1], [6.4, 2.1], [3.5, 3.1], [-6, 2.9]], car.color);
+    polygon(ctx, [[-3.8, -0.8], [1.7, -1.5], [4.7, 0], [1.7, 1.5], [-3.8, 0.8]], "#17212b");
+    ctx.fillStyle = car.accent;
+    ctx.fillRect(-5.9, -3.7, 1.4, 7.4);
+    ctx.fillRect(4.6, -2.45, 1.4, 0.7);
+    ctx.fillRect(4.6, 1.75, 1.4, 0.7);
+  } else {
+    polygon(ctx, [[-5.6, -2.5], [-4.5, -3.4], [4, -3.4], [5.9, -2.2], [5.9, 2.2], [4, 3.4], [-4.5, 3.4], [-5.6, 2.5]], car.color);
+    polygon(ctx, [[-2.8, -2.45], [1.35, -1.9], [2.35, -1.25], [2.35, 1.25], [1.35, 1.9], [-2.8, 2.45]], "#17212b");
+    ctx.fillStyle = car.accent;
+    ctx.fillRect(-5.6, -2.9, 1.1, 5.8);
+    ctx.fillRect(4.4, -2.4, 1.2, 0.8);
+    ctx.fillRect(4.4, 1.6, 1.2, 0.8);
+  }
+  if (car.decel > 5) {
+    ctx.fillStyle = "#ff3549";
+    ctx.shadowColor = "#ff2942";
+    ctx.shadowBlur = 5;
+    const rear = car.class === "HY" ? -6 : -5.6;
+    ctx.fillRect(rear, -2.7, 1.6, 1.4);
+    ctx.fillRect(rear, 1.3, 1.6, 1.4);
+  }
+  ctx.restore();
+}
+
+function spriteScales(view) {
+  const unitsPerMeter = view.pixelsPerMeter / view.scale;
+  return [track.car_length * unitsPerMeter / 6.25, track.car_width * unitsPerMeter / 7.4];
+}
+
 function carFootprint(car) {
   const halfLength = track.car_length / 2;
   const halfWidth = track.car_width / (2 * track.lane_width);
@@ -1245,6 +1284,10 @@ function mapCarPosition(car, view, distance = car.visualY, lateral = car.x) {
   const turn = Math.atan2(Math.sin(heading - road[2]), Math.cos(heading - road[2]));
   return [mix(road[0], x - Math.sin(heading) * offset, weight),
     mix(road[1], y + Math.cos(heading) * offset, weight), road[2] + turn * weight];
+}
+
+function carHeading(car, tangent) {
+  return tangent + Math.atan2(car.vx * track.lane_width, Math.max(car.v, car.rejoin_state ? 3 : 12));
 }
 
 function courseView(previous, scale, minLaneWidth, maxLaneWidth) {
@@ -1524,15 +1567,15 @@ function drawLeaderCamera(cars, leader) {
   drawSlipstream(ctx, cars, view);
   drawIncidentEffects(ctx, view);
 
+  const [spriteSize, spriteWidth] = spriteScales(view);
   for (const car of cars) {
     const [x, y, tangent] = mapCarPosition(car, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
     drawSpinSmoke(ctx, car, x, y, tangent, view.scale);
-    carDot(ctx, car, x, y, zoom, 5);
+    sprite(ctx, car, x, y, carHeading(car, tangent), spriteSize, spriteWidth);
     drawServiceRing(ctx, car, x, y, zoom, 8);
     cameraHits.push({ x: w / 2 + (x - leadX) * zoom, y: h / 2 + (y - leadY) * zoom, car });
   }
-  leaderRing(ctx, leadX, leadY, zoom, 7);
   ctx.restore();
 }
 
