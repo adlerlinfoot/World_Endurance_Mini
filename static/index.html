@@ -44,7 +44,9 @@
   .audio-pill select { max-width: min(135px, 34vw); }
   .audio-pill input[type=range] { display: inline-block; width: 55px; margin: 0; accent-color: var(--blue); }
   .audio-volume { display: inline-flex; align-items: center; gap: 4px; }
-  #audio-readout { flex-basis: 100%; min-width: 0; font-size: .68rem; color: var(--muted); }
+  #audio-readout, .radio-status { flex-basis: 100%; min-width: 0; font-size: .68rem; color: var(--muted); }
+  .radio-status:has(output:empty):has(a[hidden]) { display: none; }
+  .radio-status a { color: var(--blue); margin-left: 5px; }
   @media (max-width: 760px) {
     .topbar { flex-wrap: wrap; padding-block: 8px; }
     .audio-pill { order: 3; width: 100%; }
@@ -227,9 +229,14 @@
     <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>World Endurance Mini</div>
     <div class="audio-pill" id="audio-controls" role="group" aria-label="Race audio">
       <button id="audio-toggle" type="button" aria-pressed="false">Sound OFF</button>
+      <button id="radio-toggle" type="button" aria-pressed="true">Radio ON</button>
       <select id="audio-focus" aria-label="Onboard car"><option value="">P1 overall</option></select>
       <label class="audio-volume">Vol <input id="audio-volume" type="range" aria-label="Master volume" min="0" max="1" step="0.01" value="0.55"></label>
       <output id="audio-readout" class="mono" aria-live="off">Onboard — · Proximity 0</output>
+      <div class="radio-status mono">
+        <output id="radio-readout" aria-live="polite"></output>
+        <a id="radio-source" target="_blank" rel="noopener noreferrer" hidden></a>
+      </div>
     </div>
     <div class="connection"><span class="dot" id="status-dot"></span><span id="status" role="status">Connecting</span><time id="clock" class="mono">00:00.0</time></div>
   </header>

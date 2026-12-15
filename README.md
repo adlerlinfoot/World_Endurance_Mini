@@ -109,3 +109,13 @@ python harvest_wec_audio.py --source "toyota_v6=C:/recordings/gr010-onboard.wav"
 ```
 
 A run looks for onboard sources, rejects unsuitable titles and durations in automatic search, and writes WAV clips and a manifest under `static/audio/`. The 911 GT3 R, Ferrari 296 GT3, and Mustang GT3 have preferred onboard sources. Ambient selection favors steady passages with stronger low- and mid-frequency engine sound. The Chrome authentication retry is only used after an authentication error. Use `--no-browser-cookies` to keep the run anonymous. Use recordings you have permission to download and reuse. The selected windows can contain other sounds, so audition them before distribution. WAV files stay local by default.
+
+### Le Mans team radio
+
+With sound enabled, **Radio ON** shows corner approaches, nearby traffic, pit calls and current flags for the selected onboard car. The blue flag advisory uses same-class lap gaps and closing speed. It does not alter race control or driving physics.
+
+The radio also plays timestamped archive excerpts when the corresponding cars and situations are nearby. Clips come from the [2025 FIA WEC Full Access](https://www.youtube.com/watch?v=rBEVM5znQZA) and [2026 FIA WEC Best Team Radio Moments](https://www.youtube.com/watch?v=t8jPvOWCHZo). Each excerpt links to its source in the dashboard. Run the radio harvester once to install the local recordings. It uses the same yt-dlp and FFmpeg setup as the engine harvester. Callouts without a matching clip appear as text.
+
+```powershell
+python harvest_wec_radio.py
+```

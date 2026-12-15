@@ -30,7 +30,7 @@
     return 0.62 * edge * (24 / (24 + distance)) ** 1.10;
   }
 
-  function nearbyCars(cars, focus, length) {
+  function nearbyCars(cars, focus, length, limit = 4) {
     if (!focus) return [];
     const y = focus.visualY ?? focus.y;
     const neighbors = [];
@@ -42,7 +42,7 @@
       if (d >= HORIZON) continue;
       neighbors.push({ car, ds, d, pan: clamp(dx / 2.2, -0.85, 0.85), dv: car.v - focus.v });
     }
-    return neighbors.sort((a, b) => a.d - b.d || a.car.id.localeCompare(b.car.id)).slice(0, 4);
+    return neighbors.sort((a, b) => a.d - b.d || a.car.id.localeCompare(b.car.id)).slice(0, limit);
   }
 
   function make(car) {
@@ -314,12 +314,196 @@
     return Boolean(phase && phase !== "race" && phase !== "merge" && (phase !== "entry" || car.v * 3.6 <= 61));
   }
 
+  const carName = car => `#${car.number} ${car.model}`;
+
+  function raceCalls(focus, neighbors, track, state) {
+    const calls = [];
+    const position = focus.visualY ?? focus.y;
+    const { length, segments } = track;
+    const wrap = distance => ((distance % length) + length) % length;
+    const sector = y => segments.find(s => wrap(y) >= s.start && wrap(y) < s.end);
+    const call = (kind, key, text, emitter = null) => ({ kind, key, text, emitter });
+
+    if (state.suspension_remaining > 0) {
+      return [call("red", "red", "Red flag · Race suspended")];
+    }
+    if (state.fcy_remaining > 0) {
+      return [call("fcy", "fcy", "Full course yellow · 80 km/h")];
+    }
+    for (const zone of [...(state.wreck_yellows ?? []), ...(state.local_yellows ?? [])]) {
+      const distance = signedDistance(zone.y - position, length);
+      if (distance >= -(zone.downstream ?? 75) && distance <= (zone.upstream ?? 140)) {
+        const origin = neighbors.find(item => item.car.id === zone.car_id);
+        const emitter = origin ?? { d: Math.abs(distance), pan: 0, station: zone.y };
+        calls.push(call("yellow", `yellow:${zone.car_id ?? Math.round(zone.y / 50)}`,
+          `Yellow flag · ${sector(zone.y)?.name ?? "Caution ahead"}`, emitter));
+        break;
+      }
+    }
+
+    const racers = [{ car: focus, d: 0, ds: 0, dv: 0, pan: 0 }, ...neighbors];
+    for (const emitter of racers) {
+      const { car } = emitter;
+      if (!(car.pit_phase === "entry" || car.pit_armed && car.pit_phase === "race"
+        && wrap(track.pit.entry - car.y) <= 350)) continue;
+      calls.push(call("box", `box:${car.id}:${car.pit_stops}`, `${carName(car)} · Box, box`, emitter));
+    }
+
+    if (!focus.pit_phase || focus.pit_phase === "race") {
+      for (const item of neighbors) {
+        const { car, ds, d, dv } = item;
+        if (car.pit_phase && car.pit_phase !== "race") continue;
+        const alongside = Math.abs(ds) <= 9 && Math.abs(car.x - focus.x) >= 0.25;
+        if (d > 110 || (!alongside && Math.abs(ds) <= 9)) continue;
+        const side = car.x > focus.x ? "right" : "left";
+        const closing = ds * dv < 0 && Math.abs(dv) >= 2;
+        if (!alongside && !closing) continue;
+        const lapped = closing && car.class === focus.class &&
+          Math.sign(ds) * (car.gap - focus.gap) > length - 110;
+        const place = alongside ? `alongside ${side}` : ds < 0 ? "closing from behind" : "ahead";
+        if (lapped) {
+          const yielding = ds < 0 ? focus : car;
+          const passing = ds < 0 ? car : focus;
+          calls.push(call("blue", `blue:${yielding.id}:${passing.id}`,
+            `Blue flag advisory · ${carName(yielding)} · ${carName(passing)} lapping`, item));
+        } else {
+          calls.push(call("traffic", `traffic:${car.id}:${place}`, `${carName(car)} · ${place}`, item));
+        }
+      }
+      const corner = segments.find(s => s.kind === "CORNER" && wrap(s.start - position) <= 135);
+      if (corner) calls.push(call("corner", `corner:${corner.start}`, `${corner.name} ahead`));
+    }
+    return calls;
+  }
+
+  class TeamRadio {
+    constructor(root) {
+      this.button = root.querySelector("#radio-toggle");
+      this.readout = root.querySelector("#radio-readout");
+      this.link = root.querySelector("#radio-source");
+      this.enabled = true;
+      this.ready = [];
+      this.lastCalls = new Map();
+      this.lastClips = new Map();
+      this.button.onclick = () => {
+        this.enabled = !this.enabled;
+        this.button.textContent = this.enabled ? "Radio ON" : "Radio OFF";
+        this.button.setAttribute("aria-pressed", String(this.enabled));
+        if (!this.enabled) this.clear();
+      };
+    }
+
+    prepare(samples, bus) {
+      this.ctx = samples.ctx;
+      this.bus = bus;
+      fetch("/static/audio/radio_manifest.json")
+        .then(response => response.ok ? response.json() : {})
+        .then(({ clips = [] }) => Promise.all(clips.map(async clip => {
+          const buffer = await samples.read(clip);
+          if (buffer) this.ready.push({ ...clip, buffer });
+        })))
+        .catch(() => {});
+    }
+
+    stop(now) {
+      if (!this.voice) return;
+      const { source, gain } = this.voice;
+      target(gain.gain, 0, now, 0.055);
+      source.stop(now + 0.24);
+      this.voice = null;
+    }
+
+    clear() {
+      if (this.ctx) this.stop(this.ctx.currentTime);
+      this.lastCalls.clear();
+      this.lastClips.clear();
+      this.displayUntil = 0;
+      this.nextClip = 0;
+      if (this.readout.textContent) this.readout.textContent = "";
+      this.link.hidden = true;
+    }
+
+    start(clip, item, now) {
+      const source = this.ctx.createBufferSource();
+      const gain = this.ctx.createGain();
+      const stereo = this.ctx.createStereoPanner();
+      source.buffer = clip.buffer;
+      gain.gain.value = 0;
+      stereo.pan.value = item.pan;
+      source.connect(stereo).connect(gain).connect(this.bus);
+      const voice = { source, gain, stereo, carId: item.car?.id, station: item.station, pan: item.pan };
+      this.voice = voice;
+      source.onended = () => {
+        source.disconnect();
+        stereo.disconnect();
+        gain.disconnect();
+        if (this.voice === voice) this.voice = null;
+      };
+      target(gain.gain, this.level(item.d), now);
+      source.start(now);
+      this.lastClips.set(clip.file, now);
+      this.nextClip = now + clip.buffer.duration + 3.5;
+      this.link.href = `https://www.youtube.com/watch?v=${clip.video}&t=${Math.floor(clip.start)}s`;
+      this.link.textContent = `Archive · ${clip.year}${clip.number ? ` #${clip.number} ${clip.team}` : " FIA WEC"}`;
+      this.link.hidden = false;
+    }
+
+    level(distance) {
+      return 0.70 * (attenuation(distance) / 0.62) ** 0.60;
+    }
+
+    update(focus, neighbors, track, state, now) {
+      if (!this.enabled || state.paused || state.time <= 0) {
+        this.clear();
+        return;
+      }
+      this.link.hidden = !this.voice;
+      if (this.voice) {
+        const { carId, gain, stereo, station, pan } = this.voice;
+        const item = carId === focus.id ? { d: 0, pan: 0 } : neighbors.find(n => n.car.id === carId);
+        const distance = item?.d ?? (station === undefined ? HORIZON
+          : Math.abs(signedDistance(station - (focus.visualY ?? focus.y), track.length)));
+        target(gain.gain, this.level(distance), now);
+        target(stereo.pan, item?.pan ?? pan, now);
+      }
+      const calls = raceCalls(focus, neighbors, track, state);
+      const priority = { red: 0, fcy: 1, yellow: 2, blue: 3, box: 4, traffic: 5, corner: 6 };
+      calls.sort((a, b) => priority[a.kind] - priority[b.kind]);
+      if (now >= (this.displayUntil ?? 0) && this.readout.textContent) this.readout.textContent = "";
+      const next = calls.find(call => now - (this.lastCalls.get(call.key) ?? -Infinity) > 24);
+      if (next && (now >= (this.displayUntil ?? 0) || priority[next.kind] < this.displayPriority)) {
+        this.readout.textContent = next.text;
+        this.displayPriority = priority[next.kind];
+        this.displayUntil = now + 3.5;
+        this.lastCalls.set(next.key, now);
+      }
+      if (this.voice || now < (this.nextClip ?? 0) || state.suspension_remaining > 0) return;
+
+      const racers = [{ car: focus, d: 0, ds: 0, pan: 0 }, ...neighbors];
+      const available = this.ready.filter(clip => now - (this.lastClips.get(clip.file) ?? -Infinity) > 55);
+      for (const kind of ["yellow", "box", "traffic"]) {
+        for (const clip of available.filter(clip => clip.kind === kind)) {
+          const emitter = kind === "yellow" ? calls.find(call => call.kind === "yellow")?.emitter
+            : racers.find(item => item.car.class === "HY" && item.car.number === clip.number);
+          if (!emitter || emitter.d >= HORIZON) continue;
+          if (kind === "box" && !calls.some(call => call.kind === "box" && call.emitter.car.id === emitter.car.id)) continue;
+          if (kind === "traffic" && (priority[calls[0]?.kind] < priority.traffic ||
+            !racers.some(item => item.car.class === "HY" && item.car.number === clip.trafficNumber &&
+              item.ds - emitter.ds >= -9 && item.ds - emitter.ds <= 65))) continue;
+          this.start(clip, emitter, now);
+          return;
+        }
+      }
+    }
+  }
+
   class RaceAudio {
     constructor(root) {
       this.toggle = root.querySelector("#audio-toggle");
       this.volume = root.querySelector("#audio-volume");
       this.selector = root.querySelector("#audio-focus");
       this.readout = root.querySelector("#audio-readout");
+      this.radio = new TeamRadio(root);
       this.toggle.onclick = () => this.setSound(!this.enabled);
       this.volume.oninput = () => this.applyVolume();
       this.drives = new Map();
@@ -356,6 +540,7 @@
             this.exterior.gain.value = COCKPIT_EXTERIOR_GAIN;
             this.exterior.connect(this.master);
             this.samples = new Samples(this.ctx);
+            this.radio.prepare(this.samples, this.master);
             for (const event of ["ev_whine", "ice_bump_start", "pit_limiter", "gear_grind_fault"]) {
               this.samples.request("shared", event, "shared");
             }
@@ -436,6 +621,7 @@
 
     releaseAll(now) {
       this.releaseOnboard(now);
+      this.radio.clear();
       for (const slot of this.slots) this.releaseSlot(slot, now);
       this.passes.clear();
       this.listener = null;
@@ -614,10 +800,13 @@
         if (drive) {
           if (this.listener !== focus.id) {
             this.passes.clear();
+            this.radio.stop(now);
             this.listener = focus.id;
           }
           this.blendOnboard(focus, drive, paused, now);
-          count = this.spatialize(play ? nearbyCars(cars, focus, track.length) : [], now);
+          const neighbors = play ? nearbyCars(cars, focus, track.length, Infinity) : [];
+          count = this.spatialize(neighbors.slice(0, this.slots.length), now);
+          this.radio.update(focus, neighbors, track, state, now);
         } else this.releaseAll(now);
       }
       const rpm = drive ? Math.round(drive.rpm / 10) * 10 : 0;

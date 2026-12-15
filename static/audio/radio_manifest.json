@@ -1,0 +1,10 @@
+{
+  "clips": [
+    {"file":"radio_2025_83_traffic.wav","video":"rBEVM5znQZA","year":2025,"start":2133.88,"end":2136.92,"number":"83","team":"AF Corse","kind":"traffic","trafficNumber":"51"},
+    {"file":"radio_2025_83_box.wav","video":"rBEVM5znQZA","year":2025,"start":2216.24,"end":2218.45,"number":"83","team":"AF Corse","kind":"box"},
+    {"file":"radio_2025_51_box.wav","video":"rBEVM5znQZA","year":2025,"start":2323.15,"end":2328.6,"number":"51","team":"Ferrari AF Corse","kind":"box"},
+    {"file":"radio_2025_local_yellow.wav","video":"rBEVM5znQZA","year":2025,"start":2081.94,"end":2084.55,"kind":"yellow"},
+    {"file":"radio_2026_007_traffic.wav","video":"t8jPvOWCHZo","year":2026,"start":26.67,"end":33.10,"number":"007","team":"Aston Martin THOR Team","kind":"traffic","trafficNumber":"83"},
+    {"file":"radio_2026_7_swap.wav","video":"t8jPvOWCHZo","year":2026,"start":115.58,"end":118.90,"number":"7","team":"Toyota Racing","kind":"traffic","trafficNumber":"8"}
+  ]
+}
