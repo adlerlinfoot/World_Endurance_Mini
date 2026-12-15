@@ -4,6 +4,7 @@
   const HORIZON = 220;
   const FADE_START = 110;
   const COCKPIT_EXTERIOR_GAIN = 1.41;
+  const RADIO_GAIN = 2.80;
   const ONBOARD_TITLE = /on.?board|in.?car|cockpit|driver.?view|\bpov\b/i;
   const NON_COCKPIT_TITLE = /track.?side|fly.?by|pass.?by|exterior|external|off.?board|gameplay|sim.?racing|gran turismo|assetto corsa|iracing|forza motorsport|le mans ultimate/i;
   const rosterOrder = new Intl.Collator(undefined, { numeric: true });
@@ -521,7 +522,7 @@
     }
 
     level(distance) {
-      return 0.70 * (attenuation(distance) / 0.62) ** 0.60;
+      return RADIO_GAIN * (attenuation(distance) / 0.62) ** 0.60;
     }
 
     update(focus, neighbors, track, state, now) {
