@@ -1611,6 +1611,7 @@ function drawMap(cars, leader) {
   }
   mapHits.length = 0;
   for (const car of cars) {
+    if (car.despawned) continue;
     const [x, y, tangent] = mapCarPosition(car, view);
     drawSpinSmoke(ctx, car, x, y, tangent, view.scale);
     carDot(ctx, car, x, y, mapScale, 3.8);
@@ -1914,9 +1915,10 @@ function render(now) {
     if (now - effects[i].start >= effects[i].duration) effects.splice(i, 1);
   }
   const { cars, leader } = interpolatedFrame(now);
+  const vehicles = cars.filter(car => !car.despawned);
   drawMap(cars, leader);
-  drawLeaderCamera(cars, leader);
-  drawStrip(cars);
+  drawLeaderCamera(vehicles, leader);
+  drawStrip(vehicles);
   drawChart();
   requestAnimationFrame(render);
   raceAudio?.update(cars, leader, track, state);

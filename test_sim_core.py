@@ -943,6 +943,38 @@ class RaceIncidentTests(unittest.TestCase):
         self.assertLess(sim.speed[0], 60)
         self.assertEqual(sim.target_x[0], -0.85)
 
+    def test_stationary_wreck_leaves_a_marker_and_releases_its_hitbox(self):
+        sim = Simulation(2, 0, seed=42, crashes_enabled=True)
+        sim._retire(0, 1)
+        sim.progress[:] = [3000, 2800]
+        sim.x[:] = sim.runoff_x[0] = 0
+        sim.speed[0] = sim.integrated_speed[0] = 0
+        sim.step(round(60 / DT) - 1)
+        self.assertFalse(sim.despawned[0])
+        self.assertTrue(sim._wreck_mask()[0])
+        sim.step()
+        marker = next(car for car in sim.snapshot()["cars"] if car["id"] == "HY-1")
+        self.assertTrue(marker["dnf"] and marker["despawned"])
+        self.assertEqual((marker["y"], marker["x"]), (3000, 0))
+        self.assertFalse(sim._wreck_mask()[0])
+
+        sim.progress[1] = 3000 - MIN_HEADWAY
+        sim.x[1] = 0
+        sim.speed[1] = sim.integrated_speed[1] = 40
+        sim.step(10)
+        self.assertGreater(sim.progress[1], 3000)
+        self.assertEqual((sim.progress[0], sim.x[0]), (3000, 0))
+        self.assertFalse(any(event["kind"] in {"rub", "spin", "pileup", "fireball"} for event in sim.incidents))
+        sim.reset(seed=42)
+        self.assertFalse(np.any(sim.despawned | (sim.stationary_ticks > 0)))
+
+    def test_stationary_timer_resets_for_movement_and_active_pit_service(self):
+        sim = Simulation(3, 0, seed=42)
+        sim.stationary_ticks[:] = round(60 / DT) - 1
+        sim.pit_phase[2] = PitPhase.SERVICE
+        sim._despawn_stationary(np.array([-0.01, 0, 0]), sim.x - [0, 0.01, 0])
+        self.assertFalse(np.any(sim.despawned | (sim.stationary_ticks > 0)))
+
     def test_blocking_pileup_suspends_and_clears(self):
         sim = Simulation(4, 0, seed=42)
         sim.progress[:] = [12300, 12309, 12315, 12000]

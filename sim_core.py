@@ -86,6 +86,7 @@ WRECK_LIMIT = 30.0
 WRECK_UPSTREAM = 450.0
 WRECK_DOWNSTREAM = 50.0
 WRECK_CLEAR_SECONDS = 8.0
+STATIONARY_DESPAWN_TICKS = round(60.0 / DT)
 SUSPENSION_SECONDS = 18.0
 SPIN_SECONDS = 3.5
 SPIN_RUNOFF_X = 1.75
@@ -111,7 +112,7 @@ INCIDENT_FIELDS = {
     "no_collision_until": -inf, "rejoin_pending": False, "rejoin_merging": False, "rejoin_hold_to": -inf,
     "reverse_left": 0.0, "reverse_speed": 0.0, "reverse_used": False,
     "stranded_since": -inf, "spin_fcy_reported": False, "pileup": False, "marshal_clearing": False,
-    "stopped_since": -inf,
+    "stopped_since": -inf, "stationary_ticks": 0, "despawned": False, "despawn_pit_phase": 0,
     "rub_until": -inf, "rub_x": 0.0, "reaction_until": -inf, "aero": 1.0, "damage_grip": 1.0, "repair": False,
     "retired": False, "is_gt3": False,
 }
@@ -636,7 +637,7 @@ class Simulation:
             while True:
                 _, x = sector_at(progress)
                 separation = (self.progress - progress) % TRACK_LENGTH
-                occupied = np.abs(self.x - x) < PASS_CLEARANCE
+                occupied = ~self.despawned & (np.abs(self.x - x) < PASS_CLEARANCE)
                 if not np.any(occupied & ((separation < 24) | (separation > TRACK_LENGTH - 24))):
                     break
                 progress += 27.0
@@ -693,6 +694,22 @@ class Simulation:
         self.pit_phase[car] = PitPhase.RACE
         self._runoff(car, side, inf)
         self.runoff_x[car] = side * 1.95
+
+    def _despawn_stationary(self, advance, previous_x):
+        # Count actual movement, including reverse and lateral recovery.
+        eligible = ~self.despawned & (self.pit_phase != PitPhase.SERVICE)
+        stationary = eligible & (np.abs(advance) <= 1e-9) & (np.abs(self.x - previous_x) <= 1e-9)
+        self.stationary_ticks[stationary] += 1
+        self.stationary_ticks[~stationary] = 0
+        for car in np.flatnonzero(self.stationary_ticks >= STATIONARY_DESPAWN_TICKS):
+            self.despawn_pit_phase[car] = self.pit_phase[car]
+            self._retire(car, 1 if self.x[car] >= 0 else -1)
+            self.despawned[car] = True
+            self.target_x[car] = self.runoff_x[car] = self.x[car]
+            self.speed[car] = self.throttle[car] = 0.0
+            self.spin_until[car] = -inf
+            self.pileup[car] = self.marshal_clearing[car] = False
+            self._radio("clearance", "Vehicle removed after 60 seconds stationary", car)
 
     def adjust_ballast(self, car_id: str, *, reset: bool = False) -> float:
         """Add 10 kg up to the limit, or remove all ballast for a demo run."""
@@ -769,12 +786,12 @@ class Simulation:
         self.stopped_since[stopped & (self.stopped_since == -inf)] = self.time
         for car in np.flatnonzero(stopped & (self.time >= self.stopped_since + WRECK_CLEAR_SECONDS)):
             ahead = (self.progress - self.progress[car]) % TRACK_LENGTH
-            queued = (ahead > 0) & (ahead <= 25) & (np.abs(self.x - self.x[car]) < CRASH_WIDTH)
+            queued = ~self.despawned & (ahead > 0) & (ahead <= 25) & (np.abs(self.x - self.x[car]) < CRASH_WIDTH)
             if not np.any(queued):
                 self._clear_wreck(car)
         self.local_yellows = [(y, until) for y, until in self.local_yellows if until > self.time]
         recovering = ((self.problem == Problem.HYBRID_RESET) | (self.problem == Problem.BRAKE_FADE))
-        recovering &= self.time >= self.problem_until
+        recovering &= ~self.despawned & (self.time >= self.problem_until)
         for car in np.flatnonzero(recovering):
             self._radio("green", "Systems Recovered", car)
         self.problem[recovering] = Problem.NONE
@@ -786,7 +803,7 @@ class Simulation:
             for car in cars[self.rng.random(cars.size) < probability]:
                 outcome = np.searchsorted([0.35, 0.65, 0.85], self.rng.random(), side="right") + 1
                 self._mechanical_event(car, Problem(outcome))
-        fading = ((self.problem == Problem.BRAKE_FADE) & (self.progress >= self.fade_at) &
+        fading = (~self.despawned & (self.problem == Problem.BRAKE_FADE) & (self.progress >= self.fade_at) &
                   (self.pit_phase == PitPhase.RACE))
         for car in np.flatnonzero(fading):
             index = np.searchsorted(ENDS, self.progress[car] % TRACK_LENGTH, side="right")
@@ -811,7 +828,7 @@ class Simulation:
         stopped = on_asphalt & (self.speed < WRECK_SPEED)
         if self.time < max(self.suspended_until, self.restart_grace_until):
             stopped &= self.retired | self.pileup | self.rejoin_pending
-        return on_road & ((self.spin_until > self.time) | (self.pileup & on_asphalt) | stopped)
+        return ~self.despawned & on_road & ((self.spin_until > self.time) | (self.pileup & on_asphalt) | stopped)
 
     def _wreck_zones(self, y):
         wrecks = np.flatnonzero(self._wreck_mask())
@@ -1310,10 +1327,13 @@ class Simulation:
         wreck_yellow, wreck_ahead = self._wreck_zones(y)
         yellow = local | wreck_yellow | (self.time < self.fcy_until) | red
         initial_speed = self.speed
+        initial_x = self.x.copy()
         speed = initial_speed.copy()
         self.speed_override |= speed > self.integrated_speed + 1e-9
         gaps = (y[None, :] - y[:, None]) % TRACK_LENGTH
         np.fill_diagonal(gaps, inf)
+        gaps[self.despawned, :] = inf
+        gaps[:, self.despawned] = inf
         self._prepare_pits(y, gaps)
         phase = self.pit_phase
         road = phase == PitPhase.RACE
@@ -1555,6 +1575,7 @@ class Simulation:
         wear = self._update_stints(np.abs(safe) if np.any(backing) else safe, curve, effective_radius, grip)
         if pit_active:
             self._finish_pit_boundaries(pit_room - safe)
+        self._despawn_stationary(safe, initial_x)
         self.decel = np.maximum(0.0, (initial_speed - self.speed) / DT)
         self.integrated_speed = self.speed.copy()
         if observer is not None:
@@ -1614,12 +1635,14 @@ class Simulation:
                     "tire_grip": float(tire[i]), "tire_temp": float(self.tire_temp[i]),
                     "tire_wear": float(self.tire_wear[i]), "fuel_frac": float(self.fuel_frac[i]),
                     "traffic_mem": float(self.traffic_mem[i]), "pit_armed": bool(self.pit_armed[i]),
-                    "pit_phase": PitPhase(self.pit_phase[i]).name.lower(), "pit_box": float(self.pit_box[i]),
+                    "pit_phase": PitPhase(self.despawn_pit_phase[i] if self.despawned[i] else self.pit_phase[i]).name.lower(),
+                    "pit_box": float(self.pit_box[i]),
                     "pit_remaining": float(self.pit_remaining[i]), "pit_total": float(self.pit_total[i]),
                     "pit_fresh_tires": bool(self.pit_fresh_tires[i]), "pit_stops": int(self.pit_stops[i]),
                     "pace_mode": PaceMode(self.pace_mode[i]).name, "ballast_kg": float(self.ballast_kg[i]),
                     "problem": Problem(self.problem[i]).name,
                     "repair_pending": bool(self.repair[i]), "dnf": bool(self.retired[i]),
+                    "despawned": bool(self.despawned[i]),
                     "spin_remaining": max(0.0, float(self.spin_until[i] - self.time)),
                     "rejoin_state": ("reversing" if self.reverse_speed[i] > 0 else "merging" if self.rejoin_merging[i] else "waiting"
                                      if self.rejoin_pending[i] and self.spin_until[i] <= self.time else None),
