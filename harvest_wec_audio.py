@@ -76,11 +76,21 @@ ONBOARD_REFERENCES = {
     "alpine_v6": ("https://www.youtube.com/watch?v=cGHjUYQk1y8",),
     "peugeot_v6": ("https://www.youtube.com/watch?v=ZhFM_yxZhmA",),
     "aston_v12": ("https://www.youtube.com/watch?v=-gmn3towcUo",),
-    "porsche_gt3": ("https://www.youtube.com/watch?v=4RIcTgp2LL4",),
-    "ferrari_gt3": ("https://www.youtube.com/watch?v=NjZZfmR5WeQ",),
     "corvette_gt3": ("https://www.youtube.com/watch?v=Deo6S5ucjOk",),
 }
-STATES = ("int_on_throttle", "int_off_throttle", "ext_chase", "ext_flyby")
+PREFERRED_ONBOARD = {
+    "bmw_v8": (("hYHp_kr8Nyc", "24 Heures du Mans 2026 - BMW M HYBRID V8 HYPERPOLE ONBOARD", None),),
+    "porsche_gt3": (
+        ("srwKGyUCWQs", "Macau Guia Circuit onboard - Porsche 911 GT3 R (992)", None),
+        ("LtHaV-F-ElE", "PURE SOUND: Jason Hart Attacks Spa in the Porsche 911 GT3 R | 3 Laps Cinematic Onboard", None),
+    ),
+    "ferrari_gt3": (("9GaMD3FhTIQ", "Ferrari 296 GT3 | Max Verstappen onboard fastest lap at Nurburgring", None),),
+    "ford_gt3": (
+        ("UCMySKEoK4Y", "Ford Mustang GT3 Onboard Cam | IMSA Road America | Ford Racing", (2200, 2520)),
+    ),
+}
+REPLACED_ONBOARD = {"porsche_gt3": "4RIcTgp2LL4", "ferrari_gt3": "NjZZfmR5WeQ"}
+STATES = ("int_ambient", "int_on_throttle", "int_off_throttle", "ext_chase", "ext_flyby")
 EVENTS = ("ev_whine", "ice_bump_start", "pit_limiter", "gear_grind_fault")
 REJECTED = re.compile(
     r"highlights|review|interview|commentary|podcast|gameplay|sim.?racing|gran turismo|"
@@ -103,6 +113,7 @@ class Source:
     path: Path
     title: str
     reference: str
+    offset_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -156,13 +167,40 @@ def matching_sources(key, metadata):
         duration, title, video_id = entry.get("duration"), entry.get("title") or "", entry.get("id") or ""
         if (not isinstance(duration, (int, float)) or not 60 < duration < 900 or REJECTED.search(title)
                 or "Gaming" in (entry.get("categories") or []) or not MODEL_TITLES[key].search(title)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or video_id in seen):
+                or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or video_id in seen
+                or video_id == REPLACED_ONBOARD.get(key)):
             continue
         seen.add(video_id)
         yield f"https://www.youtube.com/watch?v={video_id}", title, video_id
 
 
+def download_source(root, url, title, video_id, browser_cookies, ffmpeg, section=None):
+    output = root / f"{video_id}.wav"
+    if not output.is_file():
+        audio_format = "234/140/bestaudio" if section else "bestaudio/best"
+        options = ["--format", audio_format, "--extract-audio", "--audio-format", "wav",
+                   "--ffmpeg-location", str(ffmpeg), "--output", str(output.with_suffix(".%(ext)s"))]
+        if section:
+            options += ["--download-sections", f"*{section[0]}-{section[1]}"]
+        try:
+            yt_dlp(options + [url], browser_cookies=browser_cookies, timeout=160)
+        except subprocess.TimeoutExpired:
+            LOGGER.warning("Download timed out for %s", url)
+    if output.is_file():
+        return Source(output, title, url, section[0] if section else 0.0)
+    return None
+
+
 def download_sources(key, root, browser_cookies, ffmpeg):
+    preferred = []
+    for video_id, title, section in PREFERRED_ONBOARD.get(key, ()):
+        url = f"https://www.youtube.com/watch?v={video_id}"
+        source = download_source(root, url, title, video_id, browser_cookies, ffmpeg, section)
+        if source is not None:
+            preferred.append(source)
+    if preferred:
+        yield from preferred
+        return
     try:
         candidates = list(search(key, browser_cookies))
     except subprocess.TimeoutExpired:
@@ -178,16 +216,9 @@ def download_sources(key, root, browser_cookies, ffmpeg):
         except subprocess.TimeoutExpired:
             LOGGER.warning("Onboard reference timed out: %s", reference)
     for url, title, video_id in candidates:
-        output = root / f"{video_id}.wav"
-        if not output.is_file():
-            options = ["--format", "bestaudio/best", "--extract-audio", "--audio-format", "wav",
-                       "--ffmpeg-location", str(ffmpeg), "--output", str(output.with_suffix(".%(ext)s"))]
-            try:
-                yt_dlp(options + [url], browser_cookies=browser_cookies, timeout=160)
-            except subprocess.TimeoutExpired:
-                LOGGER.warning("Download timed out for %s", url)
-        if output.is_file():
-            yield Source(output, title, url)
+        source = download_source(root, url, title, video_id, browser_cookies, ffmpeg)
+        if source is not None:
+            yield source
 
 
 def load_audio(source):
@@ -259,6 +290,12 @@ def analyze(source, *, shared=False):
     perspective = source_perspective(title)
     if shared and perspective != "onboard":
         return audio, {}
+    engine_share = None
+    if perspective == "onboard" and not shared:
+        frequencies = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=FRAME)
+        power = magnitude**2
+        engine = power[(frequencies >= 85) & (frequencies <= 850)].sum(axis=0)
+        engine_share = engine / np.maximum(power.sum(axis=0), 1e-12)
     buckets = defaultdict(list)
     for seconds in WINDOWS:
         samples = round(SAMPLE_RATE * seconds)
@@ -271,6 +308,14 @@ def analyze(source, *, shared=False):
             for state, score in classify(centroids[section], energy[section], perspective=perspective,
                                          shared=shared, title=title).items():
                 buckets[state].append(Slice(source, begin, end, score))
+            if (engine_share is not None and seconds == max(WINDOWS)
+                    and begin >= 3 * SAMPLE_RATE and end <= audio.size - 2 * SAMPLE_RATE):
+                levels, bass, tone = energy[section], engine_share[section], centroids[section]
+                low, mid, high = np.quantile(levels, [0.10, 0.50, 0.90])
+                if low >= 0.025 and low >= 0.58 * high:
+                    drift = np.std(tone) / max(np.mean(tone), 1)
+                    score = 2 * np.quantile(bass, 0.20) + low / high - drift + 0.15 * min(mid / 0.12, 1)
+                    buckets["int_ambient"].append(Slice(source, begin, end, float(score)))
     return audio, buckets
 
 
@@ -309,7 +354,7 @@ def save_clip(output, filename, candidate, audio, *, loop):
     return {
         "file": filename, "source": candidate.source.reference, "title": candidate.source.title,
         "perspective": source_perspective(candidate.source.title),
-        "start_seconds": round(candidate.start / SAMPLE_RATE, 3),
+        "start_seconds": round(candidate.source.offset_seconds + candidate.start / SAMPLE_RATE, 3),
         "duration_seconds": round(len(samples) / SAMPLE_RATE, 3),
     }
 
@@ -344,6 +389,9 @@ def build_manifest(keys, output, local, *, ffmpeg=None, browser_cookies=True):
         if not available(clip):
             return False
         title = clip.get("title") or ""
+        replaced = REPLACED_ONBOARD.get(key)
+        if replaced and str(clip.get("source", "")).endswith("v=" + replaced):
+            return False
         return bool(MODEL_TITLES[key].search(title)
                     and (not state.startswith("int_") or source_perspective(title) == "onboard"))
 
@@ -390,10 +438,13 @@ def build_manifest(keys, output, local, *, ffmpeg=None, browser_cookies=True):
                     continue
                 entries = []
                 for clip in selected:
-                    token = hashlib.sha256(f"{clip.source.reference}:{clip.start}:{clip.end}".encode()).hexdigest()[:12]
+                    offset = round(clip.source.offset_seconds * SAMPLE_RATE)
+                    token = hashlib.sha256(
+                        f"{clip.source.reference}:{offset + clip.start}:{offset + clip.end}".encode()
+                    ).hexdigest()[:12]
                     filename = f"{key}_{state}_{token}.wav"
                     entries.append(save_clip(output, filename, clip, audio_by_source[clip.source],
-                                             loop=state != "ext_flyby"))
+                                             loop=state not in {"int_ambient", "ext_flyby"}))
                 profile[state] = entries
             LOGGER.info("%s: %s", key, ", ".join(f"{state}={len(profile[state])}" for state in STATES))
     manifest = {"version": 1, "sample_rate": SAMPLE_RATE, "profiles": profiles, "events": events}

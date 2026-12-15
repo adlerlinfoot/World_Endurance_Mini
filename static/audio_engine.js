@@ -1,8 +1,9 @@
 "use strict";
 
 (() => {
-  const HORIZON = 140;
-  const COCKPIT_EXTERIOR_GAIN = 0.36;
+  const HORIZON = 220;
+  const FADE_START = 110;
+  const COCKPIT_EXTERIOR_GAIN = 0.47;
   const ONBOARD_TITLE = /on.?board|in.?car|cockpit|driver.?view|\bpov\b/i;
   const NON_COCKPIT_TITLE = /track.?side|fly.?by|pass.?by|exterior|external|off.?board|gameplay|sim.?racing|gran turismo|assetto corsa|iracing|forza motorsport|le mans ultimate/i;
   const rosterOrder = new Intl.Collator(undefined, { numeric: true });
@@ -18,20 +19,15 @@
     "Mercedes-AMG": "mercedes_gt3", Lamborghini: "lamborghini_gt3",
   };
   const HYBRIDS = new Set(["Toyota", "BMW", "Ferrari", "Cadillac", "Alpine", "Peugeot", "Genesis"]);
-  const FLYBY_TONES = {
-    toyota_v6: 110, bmw_v8: 131, ferrari_v6: 123, cadillac_v8: 100, alpine_v6: 115,
-    peugeot_v6: 104, aston_v12: 166, generic_gt3: 96, porsche_v8: 126, genesis_v8: 120,
-    porsche_gt3: 134, ferrari_gt3: 120, ford_gt3: 112, corvette_gt3: 126, lexus_gt3: 112,
-    aston_gt3: 104, mclaren_gt3: 121, bmw_gt3: 112, mercedes_gt3: 104, lamborghini_gt3: 140,
-  };
   const clamp = (value, low, high) => Math.max(low, Math.min(value, high));
   const target = (param, value, time, ease = 0.08) => param.setTargetAtTime(value, time, ease);
   const signedDistance = (delta, length) => ((delta + length / 2) % length + length) % length - length / 2;
 
   function attenuation(distance) {
     if (distance >= HORIZON) return 0;
-    const edge = distance <= 105 ? 1 : 0.5 * (1 + Math.cos(Math.PI * (distance - 105) / 35));
-    return 0.55 * edge * (12 / (12 + distance)) ** 1.15;
+    const edge = distance <= FADE_START ? 1
+      : 0.5 * (1 + Math.cos(Math.PI * (distance - FADE_START) / (HORIZON - FADE_START)));
+    return 0.62 * edge * (24 / (24 + distance)) ** 1.10;
   }
 
   function nearbyCars(cars, focus, length) {
@@ -71,13 +67,15 @@
     return hash % count;
   }
 
-  function steadyOnboardLoop(ctx, buffer) {
-    // A harvested lap can contain its own gear changes and brake squeal.
-    // Loop the most stable 400 ms and let the simulation control the revs.
-    const rate = buffer.sampleRate, frameSize = Math.round(0.05 * rate), span = 8;
-    const input = buffer.getChannelData(0);
+  function onboardSegment(buffer, curated) {
+    const rate = buffer.sampleRate, guard = Math.round(0.04 * rate);
+    if (curated && buffer.length > rate) return { buffer, start: guard, end: buffer.length - guard };
+
+    // Older manifests contain shorter pulls. Use the longest stable part
+    // of each recording so shifts and lift-off transients stay out of the loop.
+    const input = buffer.getChannelData(0), frameSize = Math.round(0.05 * rate);
     const frames = [];
-    for (let begin = 0; begin + frameSize <= input.length; begin += frameSize) {
+    for (let begin = guard; begin + frameSize <= input.length - guard; begin += frameSize) {
       let power = 0, difference = 0;
       for (let i = begin + 1; i < begin + frameSize; i++) {
         power += input[i] ** 2;
@@ -85,43 +83,73 @@
       }
       frames.push({ rms: Math.sqrt(power / (frameSize - 1)), brightness: Math.sqrt(difference / Math.max(power, 1e-12)) });
     }
-    const floor = Math.max(0.018, 0.24 * Math.max(...frames.map(frame => frame.rms)));
-    let best = -1, bestScore = Infinity;
-    for (let i = 0; i + span <= frames.length; i++) {
-      const window = frames.slice(i, i + span);
-      const levels = window.map(frame => frame.rms), tones = window.map(frame => frame.brightness);
-      const quietest = Math.min(...levels);
-      const level = quietest / Math.max(...levels), tone = Math.min(...tones) / Math.max(...tones);
-      if (quietest < floor || level < 0.65 || tone < 0.79) continue;
-      const score = (1 - level) + 2 * (1 - tone);
-      if (score < bestScore) {
-        best = i;
-        bestScore = score;
+    const floor = Math.max(0.018, 0.27 * Math.max(...frames.map(frame => frame.rms)));
+    let best = null, bestScore = -Infinity;
+    for (let i = 0; i < frames.length; i++) {
+      const window = frames.slice(i, i + 28);
+      let minLevel = Infinity, maxLevel = 0, minTone = Infinity, maxTone = 0;
+      for (const [j, frame] of window.entries()) {
+        minLevel = Math.min(minLevel, frame.rms);
+        maxLevel = Math.max(maxLevel, frame.rms);
+        minTone = Math.min(minTone, frame.brightness);
+        maxTone = Math.max(maxTone, frame.brightness);
+        if (minLevel < floor || minLevel < 0.57 * maxLevel || minTone < 0.71 * maxTone) break;
+        if (j < 8) continue;
+        const score = (j + 1) / 28 + 0.25 * minLevel / maxLevel + 0.25 * minTone / maxTone;
+        if (score > bestScore) {
+          best = { buffer, start: guard + i * frameSize, end: guard + (i + j + 1) * frameSize };
+          bestScore = score;
+        }
       }
     }
-    if (best < 0) return null;
-    const start = best * frameSize, end = start + span * frameSize, fade = Math.round(0.025 * rate);
-    const loop = ctx.createBuffer(buffer.numberOfChannels, end - start - fade, rate);
-    for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
-      const source = buffer.getChannelData(channel), output = loop.getChannelData(channel);
-      const tail = output.length - fade;
-      output.set(source.subarray(start + fade, end - fade));
-      for (let i = 0; i < fade; i++) {
-        const mix = (1 - Math.cos(Math.PI * i / (fade - 1))) / 2;
-        output[tail + i] = source[end - fade + i] * (1 - mix) + source[start + i] * mix;
+    return best;
+  }
+
+  function engineLoop(ctx, segments) {
+    if (!segments.length) return null;
+    const rate = segments[0].buffer.sampleRate, fade = Math.round(0.09 * rate);
+    const length = segments.reduce((total, segment) => total + segment.end - segment.start - fade, 0);
+    const channels = Math.max(...segments.map(segment => segment.buffer.numberOfChannels));
+    const loop = ctx.createBuffer(channels, length, rate);
+    const trims = segments.map(({ buffer, start, end }) => {
+      let energy = 0;
+      const channel = buffer.getChannelData(0);
+      for (let i = start; i < end; i++) energy += channel[i] ** 2;
+      return clamp(0.19 / Math.sqrt(energy / (end - start)), 0.35, 2.6);
+    });
+    for (let channel = 0; channel < channels; channel++) {
+      const output = loop.getChannelData(channel);
+      let offset = 0;
+      for (const [i, segment] of segments.entries()) {
+        const nextIndex = (i + 1) % segments.length;
+        const next = segments[nextIndex];
+        const current = segment.buffer.getChannelData(Math.min(channel, segment.buffer.numberOfChannels - 1));
+        const coming = next.buffer.getChannelData(Math.min(channel, next.buffer.numberOfChannels - 1));
+        for (let frame = segment.start + fade; frame < segment.end - fade; frame++) {
+          output[offset++] = current[frame] * trims[i];
+        }
+        for (let frame = 0; frame < fade; frame++) {
+          const angle = (Math.PI / 2) * frame / (fade - 1);
+          output[offset++] = Math.cos(angle) * current[segment.end - fade + frame] * trims[i]
+            + Math.sin(angle) * coming[next.start + frame] * trims[nextIndex];
+        }
       }
     }
     return loop;
   }
 
-  function synthesizeEffect(ctx, key, state) {
+  function isOnboard(clip) {
+    return (!clip?.perspective || clip.perspective === "onboard") && ONBOARD_TITLE.test(clip?.title || "")
+      && !NON_COCKPIT_TITLE.test(clip?.title || "");
+  }
+
+  function synthesizeEffect(ctx, state) {
     const hz = 22050;
     const ev = state === "ev_whine";
-    const flyby = state === "ext_flyby", bump = state === "ice_bump_start", grind = state === "gear_grind_fault";
-    const duration = ev ? 1 : flyby ? 1.2 : 0.55;
+    const bump = state === "ice_bump_start";
+    const duration = ev ? 1 : 0.55;
     const buffer = ctx.createBuffer(1, Math.round(hz * duration), hz);
     const samples = buffer.getChannelData(0);
-    const frequency = FLYBY_TONES[key] ?? FLYBY_TONES.bmw_v8;
     const tau = 2 * Math.PI, sin = Math.sin;
     let seed = 1979, lowNoise = 0;
     for (let i = 0; i < samples.length; i++) {
@@ -134,12 +162,10 @@
       } else {
         seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
         lowNoise = 0.75 * lowNoise + 0.25 * (seed / 2147483648 - 1);
-        const envelope = flyby ? Math.exp(-((u - 0.44) ** 2) / 0.018) : Math.exp(-2.5 * u);
-        const chirp = tau * (flyby ? frequency * (1.55 * t - 0.40 * t * u) : (70 + 130 * u) * t);
-        sample = flyby ? 0.38 * sin(chirp) + 0.17 * sin(chirp * 2) + 0.12 * lowNoise
-          : bump ? 0.42 * sin(chirp) + 0.24 * lowNoise + 0.12 * sin(chirp * 3)
-            : grind ? 0.42 * lowNoise * (0.55 + 0.45 * sin(tau * 39 * t)) + 0.14 * sin(chirp * 2.7)
-              : 0;
+        const envelope = Math.exp(-2.5 * u);
+        const chirp = tau * (70 + 130 * u) * t;
+        sample = bump ? 0.42 * sin(chirp) + 0.24 * lowNoise + 0.12 * sin(chirp * 3)
+          : 0.42 * lowNoise * (0.55 + 0.45 * sin(tau * 39 * t)) + 0.14 * sin(chirp * 2.7);
         sample *= envelope * Math.min(1, 30 * u, 35 * (1 - u));
       }
       samples[i] = sample;
@@ -153,39 +179,55 @@
       this.fallbacks = new Map();
       this.files = new Map();
       this.ready = new Map();
+      this.engines = new Map();
       this.manifest = fetch("/static/audio/manifest.json").then(r => r.ok ? r.json() : {}).catch(() => ({}));
     }
 
-    fallback(key, state) {
-      const signature = key + ":" + state;
-      if (!this.fallbacks.has(signature)) this.fallbacks.set(signature, synthesizeEffect(this.ctx, key, state));
-      return this.fallbacks.get(signature);
+    fallback(state) {
+      if (!this.fallbacks.has(state)) this.fallbacks.set(state, synthesizeEffect(this.ctx, state));
+      return this.fallbacks.get(state);
+    }
+
+    read(clip) {
+      const file = clip?.file;
+      if (typeof file !== "string" || !/^[a-z0-9_-]+\.wav$/i.test(file)) return Promise.resolve(null);
+      if (!this.files.has(file)) {
+        const decoded = fetch("/static/audio/" + file)
+          .then(r => r.ok ? r.arrayBuffer() : null)
+          .then(data => data && this.ctx.decodeAudioData(data))
+          .catch(() => null);
+        this.files.set(file, decoded);
+      }
+      return this.files.get(file);
+    }
+
+    engine(key) {
+      if (!this.engines.has(key)) {
+        const prepared = this.manifest.then(async manifest => {
+          const profile = manifest?.profiles?.[key] ?? {};
+          for (const state of ["int_ambient", "int_on_throttle"]) {
+            const clips = (profile[state] ?? []).filter(isOnboard);
+            const buffers = await Promise.all(clips.map(clip => this.read(clip)));
+            const segments = buffers.filter(Boolean).map(buffer => onboardSegment(buffer, state === "int_ambient")).filter(Boolean);
+            if (segments.length) return engineLoop(this.ctx, segments);
+          }
+          return null;
+        }).catch(() => null);
+        this.engines.set(key, prepared);
+      }
+      return this.engines.get(key);
     }
 
     request(key, state, id) {
       const signature = key + ":" + state + ":" + id;
       return this.manifest.then(async manifest => {
         const entries = key === "shared" ? [manifest?.events?.[state]] : manifest?.profiles?.[key]?.[state];
-        if (!Array.isArray(entries)) return null;
-        const clips = state.startsWith("int_") || key === "shared" ? entries.filter(clip =>
-          (!clip?.perspective || clip.perspective === "onboard") && ONBOARD_TITLE.test(clip?.title || "")
-          && !NON_COCKPIT_TITLE.test(clip?.title || "")) : entries;
+        if (!Array.isArray(entries) || !entries.length) return null;
+        const clips = key === "shared" ? entries.filter(isOnboard) : entries;
         if (!clips.length) return null;
         const first = variation(id + state, clips.length);
-        const cockpit = state === "int_on_throttle";
         for (let i = 0; i < clips.length; i++) {
-          const file = clips[(first + i) % clips.length]?.file;
-          if (typeof file !== "string" || !/^[a-z0-9_-]+\.wav$/i.test(file)) continue;
-          const asset = cockpit ? "cockpit:" + file : file;
-          if (!this.files.has(asset)) {
-            const decoded = fetch("/static/audio/" + file)
-              .then(r => r.ok ? r.arrayBuffer() : null)
-              .then(data => data && this.ctx.decodeAudioData(data))
-              .then(buffer => buffer && cockpit ? steadyOnboardLoop(this.ctx, buffer) : buffer)
-              .catch(() => null);
-            this.files.set(asset, decoded);
-          }
-          const buffer = await this.files.get(asset);
+          const buffer = await this.read(clips[(first + i) % clips.length]);
           if (buffer) {
             this.ready.set(signature, buffer);
             return buffer;
@@ -197,7 +239,7 @@
 
     event(key, state, id) {
       this.request(key, state, id);
-      return this.ready.get(key + ":" + state + ":" + id) || this.fallback(key, state);
+      return this.ready.get(key + ":" + state + ":" + id) || (state === "ext_flyby" ? null : this.fallback(state));
     }
   }
 
@@ -206,14 +248,15 @@
       this.ctx = samples.ctx;
       this.bus = bus;
       this.rate = 1;
-      this.cockpit = state === "int_on_throttle";
+      this.cockpit = state === "int_ambient";
+      this.id = id;
       this.parts = new Set();
       this.closed = false;
-      if (state === "ev_whine") this.swap(samples.fallback(key, state), false);
-      const recording = samples.request(key, state, id);
+      if (state === "ev_whine") this.swap(samples.fallback(state), false);
+      const recording = this.cockpit ? samples.engine(key) : samples.request(key, state, id);
       // A nearby car can still use its onboard recording if no exterior clip is available.
       const playable = state === "ext_chase"
-        ? recording.then(buffer => buffer || samples.request(key, "int_on_throttle", id))
+        ? recording.then(buffer => buffer || samples.engine(key))
         : recording;
       playable.then(buffer => {
         if (buffer && !this.closed) this.swap(buffer, true);
@@ -229,13 +272,6 @@
       source.playbackRate.value = this.rate;
       gain.gain.value = blend ? 0 : 1;
       source.connect(gain).connect(this.bus);
-      let trim = 1;
-      if (this.cockpit && blend) {
-        const channel = buffer.getChannelData(0);
-        let energy = 0;
-        for (const value of channel) energy += value ** 2;
-        trim = clamp(0.21 / Math.max(0.01, Math.sqrt(energy / channel.length)), 0.45, 1.8);
-      }
       const part = { source, gain, recording: blend, stopping: false };
       this.parts.add(part);
       source.onended = () => {
@@ -243,8 +279,9 @@
         gain.disconnect();
         this.parts.delete(part);
       };
-      source.start(now);
-      if (blend) target(gain.gain, trim, now, 0.045);
+      const offset = this.cockpit ? buffer.duration * variation(this.id, 997) / 997 : 0;
+      source.start(now, offset);
+      if (blend) target(gain.gain, 1, now, 0.045);
     }
 
     stopPart(part, now, fade) {
@@ -255,7 +292,7 @@
     }
 
     pitch(rate, now) {
-      this.rate = this.cockpit ? clamp(1 + (rate - 1) * 0.8, 0.42, 1.28) : rate;
+      this.rate = this.cockpit ? clamp(1 + (rate - 1) * 0.68, 0.60, 1.20) : rate;
       for (const part of this.parts) {
         target(part.source.playbackRate, this.rate, now, this.cockpit ? 0.10 : 0.065);
       }
@@ -411,14 +448,18 @@
       this.releaseOnboard(now);
       const presence = this.ctx.createGain(), cut = this.ctx.createGain();
       const chassis = this.ctx.createBiquadFilter(), cabin = this.ctx.createBiquadFilter();
+      const trim = this.ctx.createBiquadFilter();
+      trim.type = "highshelf";
+      trim.frequency.value = 1150;
+      trim.gain.value = -5;
       chassis.type = "lowshelf";
-      chassis.frequency.value = 240;
+      chassis.frequency.value = 330;
       chassis.gain.value = 3;
       cabin.type = "lowpass";
       cabin.frequency.value = 2000;
       cabin.Q.value = 0.55;
       presence.gain.value = 0;
-      presence.connect(cut).connect(chassis).connect(cabin).connect(this.master);
+      presence.connect(cut).connect(chassis).connect(trim).connect(cabin).connect(this.master);
 
       const voice = { id: car.id, presence, cut, cabin, channels: {},
         lastCut: -Infinity, load: null, mixedAt: now };
@@ -436,10 +477,10 @@
       voice.load = voice.load === null ? load : voice.load + (load - voice.load) * (1 - Math.exp(-dt / 0.15));
       const demand = voice.load;
       const roadSpeed = clamp(car.v / 85, 0, 1);
-      target(voice.cabin.frequency, 950 + 1450 * roadSpeed + 1050 * demand, now, 0.11);
+      target(voice.cabin.frequency, 850 + 1150 * roadSpeed + 1150 * demand, now, 0.11);
       // Keep the same recorded engine running when throttle drops to zero.
       const channels = {
-        int_on_throttle: state === "drive" ? 0.64 + 0.36 * demand : state === "pit_limiter" ? 0.45 : 0,
+        int_ambient: state === "drive" ? 0.64 + 0.36 * demand : state === "pit_limiter" ? 0.45 : 0,
         pit_limiter: state === "pit_limiter" ? (car.v < 0.3 ? 0.18 : 0.48) : 0,
         ev_whine: state === "ev_whine" ? 0.8 : 0,
       };
@@ -471,9 +512,11 @@
     }
 
     oneShot(key, state, id, volume, pan = 0, rate = 1) {
+      const buffer = this.samples.event(key, state, id);
+      if (!buffer) return;
       const ctx = this.ctx, now = ctx.currentTime;
       const source = ctx.createBufferSource(), gain = ctx.createGain(), stereo = ctx.createStereoPanner();
-      source.buffer = this.samples.event(key, state, id);
+      source.buffer = buffer;
       source.playbackRate.value = rate;
       if (state === "ext_flyby") source.playbackRate.linearRampToValueAtTime(rate * 0.80, now + 0.55);
       gain.gain.value = volume;
@@ -504,8 +547,8 @@
         if (byId.has(slot.carId)) slot.absentSince = null;
         else {
           slot.absentSince ??= now;
-          target(slot.gain.gain, 0, now);
-          if (now - slot.absentSince >= 0.32) this.releaseSlot(slot, now);
+          target(slot.gain.gain, 0, now, 0.12);
+          if (now - slot.absentSince >= 0.52) this.releaseSlot(slot, now);
         }
       }
       for (const item of neighbors) {
@@ -515,10 +558,10 @@
           slot = this.slots.find(candidate => !candidate.carId);
           if (slot) this.openSlot(slot, car);
         }
-        const doppler = clamp(1 + dv / 343, 0.70, 1.30);
+        const doppler = clamp(1 - dv * Math.tanh(ds / 12) / 343, 0.70, 1.30);
         const drive = this.drives.get(car.id), ice = !drive.ev && car.pit_phase !== "service";
         if (slot) {
-          target(slot.gain.gain, attenuation(d), now, 0.08);
+          target(slot.gain.gain, attenuation(d), now, 0.12);
           target(slot.stereo.pan, pan, now);
           target(slot.filter.frequency, ds > 0 ? 2200 : 6500, now);
           const demand = engineLoad(car), pitch = drive.rpm / 7100 * doppler;
@@ -575,7 +618,7 @@
       const rpm = drive ? Math.round(drive.rpm / 10) * 10 : 0;
       const pitLimited = focus?.pit_phase !== "race" && (focus?.pit_phase !== "entry" || focus.v * 3.6 <= 61);
       const mode = drive?.ev ? "EV" : pitLimited ? "Pit limiter" : `G${(drive?.gear ?? 0) + 1}`;
-      const text = drive ? `Onboard #${focus.number} ${make(focus)} · ${mode} @ ${rpm.toLocaleString()} RPM · ${count} nearby within 140 m`
+      const text = drive ? `Onboard #${focus.number} ${make(focus)} · ${mode} @ ${rpm.toLocaleString()} RPM · ${count} nearby within ${HORIZON} m`
         : "Onboard — · Proximity 0";
       if (this.readout.textContent !== text) this.readout.textContent = text;
     }
