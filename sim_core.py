@@ -77,12 +77,21 @@ REJOIN_GHOST_SECONDS = 4.0
 REACTION_ERROR_RATE = 0.12  # per second in a close, closing approach
 FCY_SPEED = 80 / 3.6
 SPIN_SECONDS = 3.5
+SIDE_NUDGE = 0.12
+SIDE_NUDGE_SECONDS = 0.30
+SIDE_NUDGE_RATE = 0.6
+REJOIN_SPEED = 7.0
+REJOIN_STEER_RATE = 0.9
+REJOIN_EDGE = 1.0
+REJOIN_CLEARANCE = MIN_HEADWAY + 4.0
+REJOIN_EDGE_HOLD = 25.0
 REPAIR_SECONDS = 22.0
 PUNCTURE_SPEED = 44.4
 INCIDENT_FIELDS = {
     "pace_mode": 0, "stretch_until": -inf, "problem": 0, "problem_until": -inf,
     "fade_at": inf, "runoff_until": -inf, "runoff_x": 0.0, "spin_until": -inf,
-    "no_collision_until": -inf, "rejoin_pending": False, "reaction_until": -inf, "aero": 1.0, "damage_grip": 1.0, "repair": False,
+    "no_collision_until": -inf, "rejoin_pending": False, "rejoin_merging": False, "rejoin_hold_to": -inf,
+    "rub_until": -inf, "rub_x": 0.0, "reaction_until": -inf, "aero": 1.0, "damage_grip": 1.0, "repair": False,
     "retired": False, "is_gt3": False,
 }
 
@@ -634,6 +643,7 @@ class Simulation:
     def _retire(self, car, side):
         self.retired[car] = True
         self.rejoin_pending[car] = False
+        self.rejoin_merging[car] = False
         self.no_collision_until[car] = -inf
         self.pit_armed[car] = False
         self.pit_phase[car] = PitPhase.RACE
@@ -761,15 +771,23 @@ class Simulation:
             start, end = max(start, a), min(end, b)
         return start < end
 
-    def _impact(self, first, second, closing, next_speed, *, chain=True):
+    def _impact(self, first, second, closing, next_speed, *, chain=True, side_contact=False):
         cars = [first, second]
         self.impact_until[first, second] = self.impact_until[second, first] = self.time + IMPACT_COOLDOWN
         self.contact_latched[first, second] = self.contact_latched[second, first] = True
         self.reaction_until[cars] = -inf
         sides = ([-1, 1] if self.x[first] <= self.x[second] else [1, -1])
+        number = self.entries[second].number
+        if side_contact:
+            next_speed[cars] -= np.minimum(0.8, 0.015 * next_speed[cars])
+            for car, side in zip(cars, sides):
+                edge = max(ON_TRACK_LIMIT, abs(self.x[car]))
+                self.rub_x[car] = np.clip(self.x[car] + side * SIDE_NUDGE, -edge, edge)
+                self.rub_until[car] = self.time + SIDE_NUDGE_SECONDS
+            self._radio("rub", f"Side Contact With #{number}", first)
+            return
         energy = min(1.0, (closing / 32.0)**2)
         severity = 0.55 * energy + 0.45 * self.impact_rng.random()
-        number = self.entries[second].number
         if severity < 0.42:
             next_speed[cars] *= 0.92
             self.aero[cars] *= 0.96
@@ -779,6 +797,7 @@ class Simulation:
             self.damage_grip[cars] *= 0.88
             self.spin_until[cars] = self.time + SPIN_SECONDS
             self.rejoin_pending[cars] = True
+            self.rejoin_merging[cars] = False
             self.no_collision_until[cars] = -inf
             for car, side in zip(cars, sides):
                 self._runoff(car, side, SPIN_SECONDS)
@@ -800,6 +819,31 @@ class Simulation:
 
     def _ghost_rejoin(self):
         return (self.spin_until <= self.time) & (self.rejoin_pending | (self.no_collision_until > self.time))
+
+    def _plan_recovery(self, gaps, on_road, speed, target, spinning):
+        recovering = self.rejoin_pending & ~spinning & ~self.retired
+        for car in np.flatnonzero(recovering):
+            outside = self.runoff_x[car]
+            entry = np.copysign(REJOIN_EDGE, outside)
+            target[car] = REJOIN_SPEED
+            self.target_x[car] = outside
+            if not self.rejoin_merging[car] and abs(self.x[car] - outside) > 1e-8:
+                continue
+            merge_time = abs(self.x[car] - entry) / REJOIN_STEER_RATE + 0.5
+            low, high = sorted((self.x[car], entry))
+            predicted_x = self.x + self.vx * min(merge_time, 0.5)
+            alongside_path = ((np.maximum(self.x, predicted_x) > low - CRASH_WIDTH)
+                              & (np.minimum(self.x, predicted_x) < high + CRASH_WIDTH))
+            traffic = on_road & alongside_path
+            front = REJOIN_CLEARANCE + np.maximum(0, REJOIN_SPEED - speed) * merge_time
+            rear = REJOIN_CLEARANCE + np.maximum(0, speed - min(speed[car], REJOIN_SPEED)) * merge_time
+            clear = not np.any(traffic & ((gaps[car] < front) | (gaps[:, car] < rear)))
+            if clear or (self.rejoin_merging[car] and abs(self.x[car]) <= ON_TRACK_LIMIT):
+                self.rejoin_merging[car] = True
+                self.target_x[car] = entry
+            elif self.rejoin_merging[car]:
+                self.rejoin_merging[car] = False
+                self.no_collision_until[car] = -inf
 
     def _chain_contacts(self, cars, next_speed):
         rejoining = self._ghost_rejoin()
@@ -854,10 +898,20 @@ class Simulation:
                     if overlap[a, b]:
                         self.contact_latched[a, b] = self.contact_latched[b, a] = True
                     continue
-            if self._contact(dy[a, b], dx, advance[b] - advance[a], steer[b] - steer[a]):
-                lateral_speed = (steer[b] - steer[a]) * LANE_WIDTH / DT
-                closing = np.hypot(traffic_speed[a] - traffic_speed[b], lateral_speed)
-                self._impact(a, b, closing, next_speed)
+            longitudinal, lateral_step = advance[b] - advance[a], steer[b] - steer[a]
+            dy_pair = dy[a, b]
+            if self._contact(dy_pair, dx, longitudinal, lateral_step):
+                if abs(dx) >= CRASH_WIDTH:
+                    # For a diagonal approach, the later slab entry is the
+                    # surface that makes contact first.
+                    side = (abs(dy_pair) < CRASH_LENGTH
+                            or (abs(dx) - CRASH_WIDTH) * abs(longitudinal)
+                            >= (abs(dy_pair) - CRASH_LENGTH) * abs(lateral_step))
+                else:
+                    side = (abs(dy_pair) < CRASH_LENGTH
+                            and abs(dx) * CRASH_LENGTH > abs(dy_pair) * CRASH_WIDTH)
+                closing = np.hypot(traffic_speed[a] - traffic_speed[b], lateral_step * LANE_WIDTH / DT)
+                self._impact(a, b, closing, next_speed, side_contact=side)
 
     def _wake(self, gaps):
         offsets = np.abs(self.x[None, :] - self.x[:, None])
@@ -921,6 +975,13 @@ class Simulation:
     def _steering_step(self, gaps):
         """Apply rate-limited steering, vetoing merges beside a close body."""
         max_step = MAX_LAT_RATE * DT
+        recovering = self.rejoin_pending & (self.spin_until <= self.time)
+        rubbing = self.rub_until > self.time
+        if np.any(rubbing):
+            max_step = np.where(rubbing, SIDE_NUDGE_RATE * DT, max_step)
+        if np.any(recovering):
+            # A recovering car rolls forward to steer. Limit its turn on gravel.
+            max_step = np.where(recovering, np.minimum(REJOIN_STEER_RATE, self.speed / LANE_WIDTH) * DT, max_step)
         next_x = np.clip(self.x + np.clip(self.target_x - self.x, -max_step, max_step),
                          -LANE_LIMIT, LANE_LIMIT)
         close = (gaps < MIN_HEADWAY) | (gaps.T < MIN_HEADWAY)
@@ -929,7 +990,7 @@ class Simulation:
         while True:
             swept = lateral_overlap(self.x, next_x)
             conflicts = close & swept
-            separating_car = self.retired | (self.pass_leader >= 0) | self._ghost_rejoin()
+            separating_car = self.retired | (self.pass_leader >= 0) | self._ghost_rejoin() | rubbing
             if np.any(separating_car):
                 # An outward move is safe if it opens an existing overlap
                 # continuously. Longitudinal clearance still applies until clear.
@@ -953,7 +1014,8 @@ class Simulation:
         planned = (self.stretch_until != -inf) & ~stretching
         urgent = (self.problem == Problem.PUNCTURE) | self.repair
         self.pit_armed |= race & (urgent | (~stretching & (undercut | planned | (self.fuel_frac < 0.06))))
-        entering = race & self.pit_armed & (self.runoff_until <= self.time) & (y >= PIT_ENTRY) & (y < PIT_SPEED_LINE)
+        entering = (race & self.pit_armed & ~self.rejoin_pending & (self.runoff_until <= self.time)
+                    & (y >= PIT_ENTRY) & (y < PIT_SPEED_LINE))
         self.pit_origin[entering] = self.progress[entering] - y[entering] + TRACK_LENGTH
         phase[entering] = PitPhase.ENTRY
         self.pit_armed[entering] = False
@@ -1063,6 +1125,7 @@ class Simulation:
         self._prepare_pits(y, gaps)
         phase = self.pit_phase
         road = phase == PitPhase.RACE
+        on_road = road
         race = road & ~self.retired
         on_pit = ~road
         pit_active = np.any(on_pit)
@@ -1082,6 +1145,7 @@ class Simulation:
         curve = IS_CORNER[segment] & race
         released = ~self.grid_car | (self.progress >= GRID_LANE_HOLD)
         released &= (self.pit_stops == 0) | (self.progress >= self.pit_origin + PIT_EXIT + PIT_EXIT_HOLD)
+        released &= self.progress >= self.rejoin_hold_to
         top, acceleration, braking, lateral = self.parameters.T
         tire = tire_scalar(self.tire_temp, self.tire_wear)
         puncture = self.problem == Problem.PUNCTURE
@@ -1141,6 +1205,10 @@ class Simulation:
         self.target_x[runoff] = self.runoff_x[runoff]
         target[runoff] = np.minimum(target[runoff], 22.0)
         target[spinning] = 12.0
+        rubbing = (self.rub_until > self.time) & race & ~runoff & ~self.rejoin_pending
+        self.target_x[rubbing] = self.rub_x[rubbing]
+        if np.any(self.rejoin_pending):
+            self._plan_recovery(road_gaps, on_road, speed, target, spinning)
         pulling_off = self.retired & (self.problem == Problem.TERMINAL_DNF) & (self.x != self.runoff_x)
         target[self.retired] = np.where(pulling_off[self.retired], 12.0, 0.0)
         speed_limit = np.minimum(np.where(yellow, FCY_SPEED, inf), np.where(puncture, PUNCTURE_SPEED, inf))
@@ -1211,16 +1279,13 @@ class Simulation:
             free_advance = 0.5 * (np.minimum(speed, speed_limit) + free_speed_step) * DT
 
         over_limit = curve & (next_speed**2 / effective_radius > grip + 1e-10)
-        lost_grip = over_limit & (late_pass | self.speed_override) & ~runoff & ~yellow
+        lost_grip = over_limit & (late_pass | self.speed_override) & ~runoff & ~yellow & ~self.rejoin_pending
         if np.any(lost_grip):
             outside = -DIRECTIONS[segment[lost_grip]]
             self.target_x[lost_grip] = np.clip(self.x[lost_grip] + outside, -LANE_LIMIT, LANE_LIMIT)
             self.pushing[lost_grip] = True
             next_x, swept = self._steering_step(gaps)
             body_gaps = np.where(swept, gaps, inf)
-        rejoining = self.rejoin_pending & (self.spin_until <= self.time) & (np.abs(next_x) < np.abs(self.x))
-        self.no_collision_until[rejoining] = self.time + REJOIN_GHOST_SECONDS
-        self.rejoin_pending[rejoining] = False
         speed[lost_grip] *= TRACTION_SCRUB
         next_speed[lost_grip] *= TRACTION_SCRUB
         self.speed_override &= next_speed > target + 1e-9
@@ -1256,6 +1321,15 @@ class Simulation:
             safe = limited
         self.speed = np.where(safe < advance, np.minimum(next_speed, safe / DT), next_speed)
         self.speed[self.retired & (next_x == self.runoff_x)] = 0.0
+        recovering = self.rejoin_pending & (self.spin_until <= self.time)
+        stopped = recovering & (safe <= 1e-9)
+        next_x[stopped] = self.x[stopped]
+        merging = recovering & self.rejoin_merging & (np.abs(next_x) < np.abs(self.x))
+        starting = merging & (self.no_collision_until == -inf)
+        self.no_collision_until[starting] = self.time + REJOIN_GHOST_SECONDS
+        joined = merging & (np.abs(next_x) <= REJOIN_EDGE + 1e-9)
+        self.rejoin_pending[joined] = self.rejoin_merging[joined] = False
+        self.rejoin_hold_to[joined] = self.progress[joined] + safe[joined] + REJOIN_EDGE_HOLD
         self.progress += safe
         self._time_laps(safe)
         self.vx = (next_x - self.x) / DT
@@ -1269,7 +1343,7 @@ class Simulation:
         self.decel = np.maximum(0.0, (initial_speed - self.speed) / DT)
         self.integrated_speed = self.speed.copy()
         if observer is not None:
-            gt3_blocked &= ~lost_grip & ~runoff & ~spinning & ~self.retired & (self.time >= self.fcy_until)
+            gt3_blocked &= ~lost_grip & ~runoff & ~spinning & ~recovering & ~self.retired & (self.time >= self.fcy_until)
             # Equivalent seconds of distance lost this tick against the same
             # car's target before the following and hard-headway constraints.
             lost_distance = np.where(gt3_blocked, np.maximum(0, free_advance - safe), 0.0)
@@ -1326,8 +1400,9 @@ class Simulation:
                     "problem": Problem(self.problem[i]).name,
                     "repair_pending": bool(self.repair[i]), "dnf": bool(self.retired[i]),
                     "spin_remaining": max(0.0, float(self.spin_until[i] - self.time)),
-                    "no_collision_timer": (REJOIN_GHOST_SECONDS if self.rejoin_pending[i]
-                                           else max(0.0, float(self.no_collision_until[i] - self.time))),
+                    "rejoin_state": ("merging" if self.rejoin_merging[i] else "waiting"
+                                     if self.rejoin_pending[i] and self.spin_until[i] <= self.time else None),
+                    "no_collision_timer": max(0.0, float(self.no_collision_until[i] - self.time)),
                 })
         return {
             "time": self.time, "seed": self.active_seed, "generation": self.generation, "hypercars": self.hypercars,

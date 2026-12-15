@@ -626,35 +626,73 @@ class RaceIncidentTests(unittest.TestCase):
         self.check_contacts(sim)
         self.assertEqual(len(sim.incidents), 3)
 
-    def test_spin_rejoin_ghosts_side_contact_for_four_seconds(self):
+    def test_side_contact_nudges_without_triggering_a_spin(self):
+        sim = Simulation(2, 0, seed=42, crashes_enabled=True)
+        sim.impact_rng = self.FixedRandom(0.99)
+        sim.progress[:] = [3000, 3004]
+        sim.x[:] = [-0.43, 0.43]
+        sim.speed[:] = sim.integrated_speed[:] = [85, 45]
+        self.check_contacts(sim, np.array([-0.38, 0.38]))
+
+        self.assertEqual([event["kind"] for event in sim.incidents], ["rub"])
+        np.testing.assert_allclose(sim.rub_x, [-0.55, 0.55])
+        self.assertFalse(np.any(sim.rejoin_pending | sim.repair | sim.retired))
+        self.assertEqual(sim.fcy_until, -np.inf)
+        np.testing.assert_array_equal(sim.damage_grip, [1, 1])
+        sim.step()
+        self.assertLess(sim.x[0], -0.43)
+        self.assertGreater(sim.x[1], 0.43)
+        self.assertLess(np.max(np.abs(sim.x - [-0.43, 0.43])), 0.04)
+
+    def test_spin_rejoin_waits_for_closing_traffic_across_start_finish(self):
         sim = Simulation(3, 0, crashes_enabled=True)
         sim.impact_rng = self.FixedRandom(0.0)
         sim._impact(0, 1, 32, sim.speed.copy())
-        # The car can wait more than four seconds for a gap. Its protection
-        # clock starts on the first actual steering step back toward the road.
         sim.steps = round(8.0 / DT)
-        self.assertTrue(sim._ghost_rejoin()[0])
-        self.assertTrue(sim.rejoin_pending[0])
-        sim.progress[:] = [3000, 3100, 3006]
-        sim.x[:] = [1.85, -1.85, 0.94]
+        sim.progress[:] = [TRACK_LENGTH + 7, TRACK_LENGTH + 180, TRACK_LENGTH - 30]
+        sim.x[:] = [-1.85, 1.85, -0.94]
+        sim.speed[:] = sim.integrated_speed[:] = [7, 7, 65]
         sim.step()
-        self.assertLess(sim.x[0], 1.85)
+        self.assertEqual(sim.x[0], -1.85)
+        self.assertGreater(sim.progress[0], TRACK_LENGTH + 7)
+        car = next(car for car in sim.snapshot()["cars"] if car["id"] == "HY-1")
+        self.assertEqual(car["rejoin_state"], "waiting")
+        self.assertEqual(sim.no_collision_until[0], -np.inf)
+
+        sim.progress[2] = sim.progress[0] + 100
+        time = sim.time
+        before = sim.progress[0]
+        sim.step()
+        self.assertGreater(sim.x[0], -1.85)
+        self.assertGreater(sim.progress[0], before)
+        self.assertTrue(sim.rejoin_pending[0] and sim.rejoin_merging[0])
+        self.assertAlmostEqual(sim.no_collision_until[0], time + 4)
+
+        for _ in range(round(2 / DT)):
+            if not sim.rejoin_pending[0]:
+                break
+            old_x, old_y = sim.x[0], sim.progress[0]
+            sim.step()
+            if sim.x[0] != old_x:
+                self.assertGreater(sim.progress[0], old_y)
+        self.assertAlmostEqual(sim.x[0], -1.0)
         self.assertFalse(sim.rejoin_pending[0])
-        self.assertEqual(sim.no_collision_until[0], 12.0)
         self.assertEqual([incident["kind"] for incident in sim.incidents], ["spin"])
 
-        sim.x[2] = 0.94
-        self.check_contacts(sim)
-        sim.steps = round(12.0 / DT)
-        self.assertFalse(sim._ghost_rejoin()[0])
-        self.check_contacts(sim)
-        self.assertEqual(len(sim.incidents), 1)
+    def test_stopped_recovery_starts_rolling_before_turning(self):
+        sim = Simulation(2, 0, seed=42, crashes_enabled=True)
+        sim.impact_rng = self.FixedRandom(0.0)
+        sim._impact(0, 1, 32, sim.speed.copy())
+        sim.steps = round(5 / DT)
+        sim.progress[:] = [3000, 3200]
+        sim.x[:] = [-1.85, 1.85]
+        sim.speed[:] = sim.integrated_speed[:] = 0
 
-        sim.progress[2] = sim.progress[0] + 20
-        self.check_contacts(sim)
-        sim.progress[2] = sim.progress[0] + 6
-        self.check_contacts(sim)
-        self.assertEqual([incident["kind"] for incident in sim.incidents], ["spin", "rub"])
+        sim.step()
+        self.assertEqual(sim.x[0], -1.85)
+        self.assertGreater(sim.progress[0], 3000)
+        sim.step()
+        self.assertGreater(sim.x[0], -1.85)
 
     def test_larger_hitbox_catches_close_contact_across_start_finish(self):
         for gap, lateral, expected in ((11.6, 0.78, True), (11.6, 1.17, False), (13.0, 0.78, False)):
