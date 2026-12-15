@@ -259,15 +259,10 @@
             </label>
             <button id="radio-test-stop" type="button">Stop</button>
           </div>
-          <strong>Spoken HUD callouts</strong>
-          <div class="radio-test-buttons">
-            <button type="button" data-radio-preview="corner" data-radio-call="Porsche Curves ahead">Corner</button>
-            <button type="button" data-radio-preview="alongside" data-radio-call="#83 Ferrari 499P · Alongside left">Alongside</button>
-            <button type="button" data-radio-preview="closing" data-radio-call="#7 Toyota GR010 · Closing from behind">Closing</button>
-            <button type="button" data-radio-preview="blue" data-radio-call="Blue flag advisory · #8 Toyota GR010 · #7 Toyota GR010 lapping">Blue flag</button>
-            <button type="button" data-radio-preview="fcy" data-radio-call="Full course yellow · 80 km/h">FCY</button>
-          </div>
+          <strong>HUD callouts · Race footage</strong>
+          <div id="radio-test-footage" class="radio-test-buttons"></div>
           <output id="radio-test-status" aria-live="polite"></output>
+          <a id="radio-test-source" target="_blank" rel="noopener noreferrer" hidden>View source footage</a>
         </div>
       </details>
       <select id="audio-focus" aria-label="Onboard car"><option value="">P1 overall</option></select>
