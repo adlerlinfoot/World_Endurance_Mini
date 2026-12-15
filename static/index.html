@@ -10,6 +10,7 @@
     --bg: #0c1015; --panel: #131922; --field: #10161e; --border: #293340;
     --ink: #edf2f8; --muted: #a2afbf; --dim: #78889b;
     --lime: #c6f36e; --orange: #ffa15f; --blue: #72d6f7;
+    --hy: #fb6373; --gt3: #f9b359;
     font-family: "Segoe UI", system-ui, sans-serif;
     color: var(--ink); background: var(--bg);
   }
@@ -17,7 +18,7 @@
   body { margin: 0; min-width: 300px; }
   button, select, input { font: inherit; }
   button, select { color: var(--ink); background: #171f2a; border: 1px solid var(--border); cursor: pointer; border-radius: 5px; }
-  button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-visible {
+  button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-visible, summary:focus-visible {
     outline: 2px solid var(--lime); outline-offset: 3px;
   }
   button:disabled, input:disabled { cursor: default; opacity: .52; }
@@ -68,6 +69,7 @@
   .legend span { display: inline-flex; align-items: center; gap: 6px; }
   .swatch { width: 12px; height: 3px; background: var(--swatch); border-radius: 3px; }
   .swatch.dashed { height: 0; border-top: 2px dashed var(--swatch); background: none; border-radius: 0; }
+  .map-key-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--swatch); }
   .canvas-wrap { position: relative; background: var(--field); }
   .map-credit { position: absolute; right: 9px; bottom: 6px; font-size: .65rem; color: var(--muted); }
   .map-views { display: grid; grid-template-columns: minmax(0, 1fr) minmax(205px, 27%); }
@@ -98,7 +100,20 @@
     background: #171f2a; color: var(--ink); font: .72rem/1.5 Consolas, monospace;
     max-width: max(145px, 65%); white-space: pre-line;
   }
+  .controls-panel { position: relative; }
+  #simulation-controls summary {
+    display: flex; align-items: center; gap: 6px; min-height: 49px;
+    padding: 8px 138px 8px 13px; font-size: .8rem; font-weight: 700; cursor: pointer; list-style: none;
+  }
+  #simulation-controls summary::-webkit-details-marker { display: none; }
+  #simulation-controls summary::before {
+    flex: none; content: ""; width: 6px; height: 6px;
+    border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg);
+  }
+  #simulation-controls[open] summary::before { transform: rotate(45deg); }
+  #simulation-controls[open] summary { border-bottom: 1px solid var(--border); }
   .controls-body { padding: 15px; }
+  .actions.control-actions { position: absolute; top: 8px; right: 9px; width: 119px; margin: 0; }
   .slider label { display: flex; align-items: center; justify-content: space-between; font-size: .82rem; }
   output { font-size: .88rem; font-weight: 700; }
   .slider + .slider { margin-top: 15px; }
@@ -121,19 +136,12 @@
   .incident-feed time { display: inline-block; min-width: 65px; color: var(--dim); }
   .race-flag { font-size: .72rem; letter-spacing: .04em; color: var(--lime); }
   .race-flag[data-yellow=true], .incident-feed [data-yellow=true] { color: #f7ce66; }
-  .pace { display: block; width: fit-content; padding: 1px 4px; margin-top: 3px; border-radius: 3px;
-    font-size: .59rem; letter-spacing: .02em; background: #26303e; color: #c0ccdb; }
-  .car-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 4px; margin-top: 3px; }
-  .car-badges .pace { margin-top: 0; }
-  .ballast-badge { padding: 1px 4px; border-radius: 3px; background: #353028; color: #f0ce94; font-size: .59rem; }
   .ballast-controls { border-top: 1px solid var(--border); padding: 10px 12px; }
   .ballast-controls h3 { margin: 0 0 3px; font-size: .78rem; }
-  #ballast-selection, #ballast-status { margin: 0; font-size: .7rem; color: var(--muted); }
+  #ballast-selection, #ballast-status, #selected-telemetry { margin: 0; font-size: .7rem; color: var(--muted); }
+  #selected-telemetry:not(:empty) { margin-top: 4px; }
   #ballast-status:not(:empty) { margin-top: 5px; }
   .ballast-controls .buttons { margin-top: 7px; }
-  .pace[data-mode=PUSH] { color: var(--lime); background: #293823; }
-  .pace[data-mode=SAVE] { color: var(--blue); background: #203543; }
-  .pace[data-mode=DNF] { color: #ff9c9c; background: #462830; }
   .actions button:first-child { background: var(--lime); border-color: var(--lime); color: #18200c; font-weight: 750; }
   .metrics { padding: 3px 15px; }
   .metric { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 10px 0; }
@@ -144,29 +152,57 @@
   .metric small { color: var(--muted); margin-left: 3px; }
   #gap-std { color: var(--lime); }
   #overshoots { color: var(--orange); }
-  .class-filter { display: flex; gap: 5px; }
-  .class-filter button { padding: 4px 8px; font-size: .68rem; }
-  .leaderboard { max-height: 294px; min-height: 147px; overflow: auto; scrollbar-width: thin; }
-  table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; font-size: .68rem; }
-  th, td { padding: 6px 4px; }
-  th { position: sticky; top: 0; color: var(--dim); background: var(--panel); font-weight: 500; white-space: nowrap; }
-  th:first-child, td:first-child { padding-left: 8px; }
-  th:nth-child(n+3), td:nth-child(n+3) { text-align: right; }
-  th:last-child, td:last-child { padding-right: 8px; }
-  td { border-top: 1px solid #222b37; white-space: nowrap; }
-  td.car { overflow: hidden; text-overflow: ellipsis; }
-  td.rank { color: var(--muted); }
-  td b { display: inline-flex; min-width: 21px; justify-content: center; border-left: 2px solid var(--car-accent); margin-right: 4px; }
-  tr.in-pit td.car, tr.in-pit td:last-child { color: var(--blue); }
-  tr.selected td { background: #273527; }
-  tr[data-car] { cursor: pointer; }
-  td.empty { text-align: left; padding: 18px 15px; color: var(--muted); }
+  .timing-hy { --class-accent: var(--hy); --class-bg: #341d27; }
+  .timing-gt3 { --class-accent: var(--gt3); --class-bg: #36271b; }
+  .timing-class-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 11px; border-left: 4px solid var(--class-accent); background: var(--class-bg);
+  }
+  .timing-class-head h3 { margin: 0; font-size: .73rem; text-transform: uppercase; letter-spacing: .08em; color: var(--class-accent); }
+  .timing-class-head span { color: var(--muted); font-size: .66rem; }
+  .leaderboard { max-height: 177px; overflow: auto; scrollbar-width: thin; background: #111923; }
+  .leaderboard table { width: 100%; border-spacing: 0; table-layout: fixed; text-align: left; font-size: .67rem; }
+  .pos-col { width: 45px; }
+  .gap-col { width: 66px; }
+  .lap-col { width: 65px; }
+  .leaderboard th, .leaderboard td { padding: 4px 5px; white-space: nowrap; }
+  .leaderboard th { position: sticky; z-index: 2; top: 0; background: #17212d; color: var(--muted); font-weight: 500; }
+  .leaderboard th:nth-child(n+3), .leaderboard td:nth-child(n+3) { text-align: right; }
+  .leaderboard th:last-child, .leaderboard td:last-child { padding-right: 10px; }
+  .leaderboard td { height: 29px; border-top: 1px solid #222d3a; background: #111923; }
+  .leaderboard tr:nth-child(even) td { background: #141e29; }
+  .leaderboard tr.selected td { background: #233229; }
+  .leaderboard tr.retired { color: var(--dim); }
+  .leaderboard tr.in-pit td:nth-child(3) { color: var(--blue); }
+  .leaderboard td.timing-rank { color: var(--class-accent); font-weight: 700; }
+  .rank-change { margin-left: 3px; font-size: .56rem; }
+  [data-move="up"] .rank-change { color: var(--lime); }
+  [data-move="down"] .rank-change { color: #ff9299; }
+  .timing-driver {
+    display: flex; align-items: center; gap: 5px; padding: 0; width: 100%; border: 0;
+    border-radius: 0; color: inherit; background: transparent; font: inherit; text-align: left;
+  }
+  .timing-driver b {
+    flex: none; min-width: 24px; padding: 2px 3px; text-align: center;
+    border-left: 3px solid var(--car-accent); background: #273344; color: var(--ink);
+  }
+  .timing-driver span { overflow: hidden; text-overflow: ellipsis; }
+  .timing-empty td { padding: 12px 10px; color: var(--muted); }
+  #standings tr[data-car] { cursor: pointer; }
   .strip-key { padding: 7px 15px; border-top: 1px solid var(--border); }
   @media (max-width: 830px) {
     .layout { grid-template-columns: minmax(0, 1fr); }
-    .sidebar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .leaderboard-panel { grid-column: 1 / -1; }
+    .layout > .column { display: contents; }
+    .layout [aria-labelledby="map-heading"] { order: 1; }
+    .leaderboard-panel { order: 2; }
+    .controls-panel { order: 3; }
+    .layout [aria-labelledby="strip-heading"] { order: 4; }
+    .layout [aria-labelledby="chart-heading"] { order: 5; }
+    .layout [aria-labelledby="metrics-heading"] { order: 6; }
     #map { height: clamp(275px, 65vw, 460px); }
+  }
+  @media (min-width: 651px) and (max-width: 830px) {
+    #standings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--border); }
   }
   @media (max-width: 650px) {
     .map-views { grid-template-columns: minmax(0, 1fr); }
@@ -174,7 +210,6 @@
     .camera-window { min-height: 215px; }
   }
   @media (max-width: 450px) {
-    .sidebar { grid-template-columns: minmax(0, 1fr); }
     .panel-head { flex-wrap: wrap; }
     #view-label { display: none; }
     .intro { padding: 18px 0; }
@@ -214,7 +249,8 @@
         <div class="panel-head">
           <h2 id="map-heading">Circuit map</h2>
           <div class="legend">
-            <span><i class="swatch" style="--swatch:#273442"></i>Track</span>
+            <span><i class="map-key-dot" style="--swatch:var(--hy)"></i>Hypercar</span>
+            <span><i class="map-key-dot" style="--swatch:var(--gt3)"></i>LMGT3</span>
             <span><i class="swatch" style="--swatch:var(--blue)"></i>Pit lane</span>
           </div>
         </div>
@@ -273,50 +309,87 @@
       </section>
     </div>
     <aside class="column sidebar">
-      <section class="panel" aria-labelledby="controls-heading">
-        <div class="panel-head"><h2 id="controls-heading">Simulation controls</h2></div>
-        <div class="controls-body">
-          <div class="slider" style="--slider-color:var(--lime)">
-            <label for="hypercars">Hypercars <output id="hy-value" for="hypercars">12</output></label>
-            <input id="hypercars" type="range" min="2" max="24" value="12" disabled>
-            <div class="ranges"><span>2</span><span>24</span></div>
-          </div>
-          <div class="slider" style="--slider-color:var(--orange)">
-            <label for="gt3">LMGT3 traffic <output id="gt-value" for="gt3">16</output></label>
-            <input id="gt3" type="range" min="0" max="30" value="16" disabled>
-            <div class="ranges"><span>0</span><span>30</span></div>
-          </div>
-          <p id="traffic-mode">Mixed-class traffic</p>
-          <span class="speed-label" id="speed-label">Simulation speed</span>
-          <div class="buttons" id="speed-buttons" role="group" aria-labelledby="speed-label">
-            <button data-speed="1" aria-pressed="true" disabled>1×</button>
-            <button data-speed="2" aria-pressed="false" disabled>2×</button>
-            <button data-speed="5" aria-pressed="false" disabled>5×</button>
-            <button data-speed="10" aria-pressed="false" disabled>10×</button>
-          </div>
-          <span class="speed-label" id="stint-label">Stint wear / fuel speed</span>
-          <div class="buttons" id="stint-buttons" role="group" aria-labelledby="stint-label">
-            <button data-stint="1" aria-pressed="true" disabled>1× Real time</button>
-            <button data-stint="4" aria-pressed="false" disabled>4× Accelerated</button>
-          </div>
-          <div class="buttons incident-toggles" role="group" aria-label="Race incidents">
-            <button data-incident="crashes_enabled" aria-pressed="false" disabled>Crashes: OFF</button>
-            <button data-incident="problems_enabled" aria-pressed="false" disabled>Mechanical Problems: OFF</button>
-          </div>
-          <label class="speed-label" for="demo-problem">Demo problem</label>
-          <div class="buttons demo-controls">
-            <select id="demo-problem" disabled>
-              <option value="">Choose a problem</option>
-              <option value="PUNCTURE">Slow puncture</option>
-              <option value="HYBRID_RESET">Hybrid reset</option>
-              <option value="BRAKE_FADE">Brake fade</option>
-              <option value="TERMINAL_DNF">Terminal failure (DNF)</option>
-            </select>
-            <button id="demo-target" type="button" aria-pressed="false" aria-describedby="demo-status" disabled>Target car</button>
-          </div>
-          <p id="demo-status" role="status">Choose a problem to try it on one car.</p>
-          <div class="buttons actions"><button id="pause" disabled>Start</button><button id="reset" disabled>Reset</button></div>
+      <section class="panel leaderboard-panel" aria-labelledby="leaderboard-heading">
+        <div class="panel-head"><h2 id="leaderboard-heading">Live standings</h2></div>
+        <div id="standings">
+          <section class="timing-class timing-hy" aria-labelledby="hy-standings-heading">
+            <div class="timing-class-head"><h3 id="hy-standings-heading">Hypercar</h3><span id="hy-class-count"></span></div>
+            <div class="leaderboard" tabindex="0" aria-label="Scrollable Hypercar standings">
+              <table>
+                <colgroup><col class="pos-col"><col><col class="gap-col"><col class="lap-col"></colgroup>
+                <thead><tr><th scope="col">Pos</th><th scope="col">Car</th><th scope="col">Gap</th><th scope="col">Last lap</th></tr></thead>
+                <tbody id="standings-hy"><tr class="timing-empty"><td colspan="4">Waiting for race data</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+          <section class="timing-class timing-gt3" aria-labelledby="gt3-standings-heading">
+            <div class="timing-class-head"><h3 id="gt3-standings-heading">LMGT3</h3><span id="gt3-class-count"></span></div>
+            <div class="leaderboard" tabindex="0" aria-label="Scrollable LMGT3 standings">
+              <table>
+                <colgroup><col class="pos-col"><col><col class="gap-col"><col class="lap-col"></colgroup>
+                <thead><tr><th scope="col">Pos</th><th scope="col">Car</th><th scope="col">Gap</th><th scope="col">Last lap</th></tr></thead>
+                <tbody id="standings-gt3"><tr class="timing-empty"><td colspan="4">Waiting for race data</td></tr></tbody>
+              </table>
+            </div>
+          </section>
         </div>
+        <div class="ballast-controls" role="group" aria-labelledby="ballast-heading">
+          <h3 id="ballast-heading">Selected car</h3>
+          <p id="ballast-selection">Select a car to adjust its ballast.</p>
+          <p id="selected-telemetry"></p>
+          <div class="buttons">
+            <button id="ballast-add" type="button" disabled>+10 kg</button>
+            <button id="ballast-reset" type="button" disabled>Reset to 0 kg</button>
+          </div>
+          <p id="ballast-status" role="status"></p>
+        </div>
+      </section>
+      <section class="panel controls-panel" aria-labelledby="controls-heading">
+        <details id="simulation-controls">
+          <summary id="controls-heading">Simulation controls</summary>
+          <div class="controls-body">
+            <div class="slider" style="--slider-color:var(--lime)">
+              <label for="hypercars">Hypercars <output id="hy-value" for="hypercars">12</output></label>
+              <input id="hypercars" type="range" min="2" max="24" value="12" disabled>
+              <div class="ranges"><span>2</span><span>24</span></div>
+            </div>
+            <div class="slider" style="--slider-color:var(--orange)">
+              <label for="gt3">LMGT3 traffic <output id="gt-value" for="gt3">16</output></label>
+              <input id="gt3" type="range" min="0" max="30" value="16" disabled>
+              <div class="ranges"><span>0</span><span>30</span></div>
+            </div>
+            <p id="traffic-mode">Mixed-class traffic</p>
+            <span class="speed-label" id="speed-label">Simulation speed</span>
+            <div class="buttons" id="speed-buttons" role="group" aria-labelledby="speed-label">
+              <button data-speed="1" aria-pressed="true" disabled>1×</button>
+              <button data-speed="2" aria-pressed="false" disabled>2×</button>
+              <button data-speed="5" aria-pressed="false" disabled>5×</button>
+              <button data-speed="10" aria-pressed="false" disabled>10×</button>
+            </div>
+            <span class="speed-label" id="stint-label">Stint wear / fuel speed</span>
+            <div class="buttons" id="stint-buttons" role="group" aria-labelledby="stint-label">
+              <button data-stint="1" aria-pressed="true" disabled>1× Real time</button>
+              <button data-stint="4" aria-pressed="false" disabled>4× Accelerated</button>
+            </div>
+            <div class="buttons incident-toggles" role="group" aria-label="Race incidents">
+              <button data-incident="crashes_enabled" aria-pressed="false" disabled>Crashes: OFF</button>
+              <button data-incident="problems_enabled" aria-pressed="false" disabled>Mechanical Problems: OFF</button>
+            </div>
+            <label class="speed-label" for="demo-problem">Demo problem</label>
+            <div class="buttons demo-controls">
+              <select id="demo-problem" disabled>
+                <option value="">Choose a problem</option>
+                <option value="PUNCTURE">Slow puncture</option>
+                <option value="HYBRID_RESET">Hybrid reset</option>
+                <option value="BRAKE_FADE">Brake fade</option>
+                <option value="TERMINAL_DNF">Terminal failure (DNF)</option>
+              </select>
+              <button id="demo-target" type="button" aria-pressed="false" aria-describedby="demo-status" disabled>Target car</button>
+            </div>
+            <p id="demo-status" role="status">Choose a problem to try it on one car.</p>
+          </div>
+        </details>
+        <div class="buttons actions control-actions"><button id="pause" disabled>Start</button><button id="reset" disabled>Reset</button></div>
       </section>
       <section class="panel" aria-labelledby="metrics-heading">
         <div class="panel-head"><h2 id="metrics-heading">Live telemetry</h2><span id="race-seed"></span></div>
@@ -326,34 +399,6 @@
           <div class="metric"><dt>Average Hypercar lap</dt><dd><strong id="avg-lap">—</strong></dd></div>
           <div class="metric"><dt>Traction overshoots</dt><dd><strong id="overshoots">0</strong></dd></div>
         </dl>
-      </section>
-      <section class="panel leaderboard-panel" aria-labelledby="leaderboard-heading">
-        <div class="panel-head">
-          <h2 id="leaderboard-heading">Class leaderboard</h2>
-          <div class="class-filter" role="group" aria-label="Select leaderboard class">
-            <button data-class="HY" aria-pressed="true">HY</button>
-            <button data-class="GT3" aria-pressed="false">GT3</button>
-          </div>
-        </div>
-        <div class="leaderboard" tabindex="0" aria-label="Scrollable leaderboard">
-          <table>
-            <colgroup><col style="width:29px"><col><col style="width:26px"><col style="width:54px">
-              <col style="width:30px"><col style="width:47px"><col style="width:35px"><col style="width:32px"></colgroup>
-            <thead><tr><th scope="col">Pos</th><th scope="col">Car</th><th scope="col">Lap</th><th scope="col">Gap (m)</th>
-              <th scope="col" title="Tire temperature">°C</th><th scope="col" title="Tire grip">Grip</th>
-              <th scope="col" title="Virtual fuel remaining">Fuel</th><th scope="col" title="Pit stops">Pits</th></tr></thead>
-            <tbody id="standings"><tr><td class="empty" colspan="8">Waiting for race data</td></tr></tbody>
-          </table>
-        </div>
-        <div class="ballast-controls" role="group" aria-labelledby="ballast-heading">
-          <h3 id="ballast-heading">Ballast</h3>
-          <p id="ballast-selection">Select a car to adjust its ballast.</p>
-          <div class="buttons">
-            <button id="ballast-add" type="button" disabled>+10 kg</button>
-            <button id="ballast-reset" type="button" disabled>Reset to 0 kg</button>
-          </div>
-          <p id="ballast-status" role="status"></p>
-        </div>
       </section>
     </aside>
   </main>
@@ -380,7 +425,9 @@ const timeLabel = value => {
 
 let track, state, receivedAt = 0, socket, selectedCar, hoveredCar, lastTableAt = -Infinity;
 let detailStart = -450;
-let leaderboardClass = "HY";
+let standingsGeneration;
+const standingsRows = new Map();
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const frames = [];
 const RENDER_DELAY = 110;
 const history = [];
@@ -565,6 +612,12 @@ function updateBallastControls() {
   const car = selectedCar && state?.cars.find(item => item.id === selectedCar);
   const label = car ? `#${car.number} ${car.model} · +${car.ballast_kg} kg` : "Select a car to adjust its ballast.";
   if ($("ballast-selection").textContent !== label) $("ballast-selection").textContent = label;
+  const details = car ? [
+    pitStatus(car) || car.pace_mode, `Lap ${car.laps + 1}`, `${car.tire_temp.toFixed(0)}°C`,
+    `Grip ${percent(car.tire_grip, 1)}`, `Fuel ${percent(car.fuel_frac)}`,
+    `${car.pit_stops} ${car.pit_stops === 1 ? "stop" : "stops"}`,
+  ].filter(Boolean).join(" · ") : "";
+  if ($("selected-telemetry").textContent !== details) $("selected-telemetry").textContent = details;
   $("ballast-add").disabled = !car || car.ballast_kg >= track?.max_ballast_kg;
   $("ballast-reset").disabled = !car || car.ballast_kg === 0;
 }
@@ -575,52 +628,120 @@ for (const [id, action] of [["ballast-add", "add"], ["ballast-reset", "reset"]])
   };
 }
 
+function makeStanding(carId) {
+  const row = document.createElement("tr");
+  row.dataset.car = carId;
+  const rank = row.insertCell();
+  rank.className = "timing-rank";
+  const position = document.createElement("span");
+  const change = document.createElement("span");
+  change.className = "rank-change";
+  rank.append(position, change);
+
+  const name = row.insertCell();
+  name.className = "timing-car";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "timing-driver";
+  const number = document.createElement("b");
+  const model = document.createElement("span");
+  button.append(number, model);
+  name.append(button);
+
+  const gap = row.insertCell();
+  const lapTime = row.insertCell();
+  return { row, position, change, button, number, model, gap, lapTime };
+}
+
+function timingGap(car) {
+  if (car.dnf) return "DNF";
+  if (car.pit_phase !== "race") return "PIT";
+  if (car.rank === 1) return "LEADER";
+  if (track && car.gap >= track.length) return `+${Math.floor(car.gap / track.length)}L`;
+  return car.gap >= 1000 ? `+${(car.gap / 1000).toFixed(1)} km` : `+${car.gap.toFixed(0)} m`;
+}
+
+function updateStanding(item, car, now) {
+  const { row, position, change, button, number, model, gap, lapTime } = item;
+  const rankDelta = item.rank != null && !car.dnf ? item.rank - car.rank : 0;
+  item.rank = car.dnf ? null : car.rank;
+  if (rankDelta) {
+    item.changeUntil = now + 2000;
+    row.dataset.move = rankDelta > 0 ? "up" : "down";
+    change.textContent = (rankDelta > 0 ? "▲" : "▼") + Math.abs(rankDelta);
+    change.title = `Positions ${rankDelta > 0 ? "gained" : "lost"}`;
+  }
+  if (car.dnf || now >= (item.changeUntil ?? 0)) {
+    delete row.dataset.move;
+    change.textContent = "";
+    change.title = "";
+  }
+  position.textContent = car.dnf ? "—" : car.rank;
+  row.classList.toggle("selected", selectedCar === car.id);
+  row.classList.toggle("in-pit", car.pit_phase !== "race");
+  row.classList.toggle("retired", car.dnf);
+  button.setAttribute("aria-pressed", selectedCar === car.id);
+  number.textContent = car.number;
+  number.style.setProperty("--car-accent", car.accent);
+  model.textContent = car.model;
+  const status = pitStatus(car);
+  button.title = status ? `#${car.number} ${car.model} · ${status}` : `#${car.number} ${car.model}`;
+  gap.textContent = timingGap(car);
+  gap.title = car.dnf ? "Did not finish" : `${car.gap.toFixed(1)} m to class leader`;
+  lapTime.textContent = car.last_lap == null ? "—" : timeLabel(car.last_lap);
+}
+
 function renderTable() {
   lastTableAt = receivedAt;
   if (!state) return;
-  const rows = state.cars.filter(car => car.class === leaderboardClass);
-  const body = $("standings");
-  body.replaceChildren();
-  if (!rows.length) {
-    const cell = body.insertRow().insertCell();
-    cell.className = "empty";
-    cell.colSpan = 8;
-    cell.textContent = "No LMGT3 cars on track";
+  const reset = standingsGeneration !== state.generation;
+  standingsGeneration = state.generation;
+  const valid = new Set(state.cars.map(car => car.id));
+  for (const [id, item] of standingsRows) {
+    if (reset || !valid.has(id)) {
+      item.row.remove();
+      standingsRows.delete(id);
+    }
   }
-  for (const car of rows) {
-    const row = body.insertRow();
-    row.dataset.car = car.id;
-    row.classList.toggle("selected", selectedCar === car.id);
-    row.classList.toggle("in-pit", car.pit_phase !== "race");
-    const rank = row.insertCell();
-    rank.className = "rank";
-    rank.textContent = car.dnf ? "—" : String(car.rank).padStart(2, "0");
-    const name = row.insertCell();
-    name.className = "car";
-    name.title = car.model + (pitStatus(car) ? ` · ${pitStatus(car)}` : "");
-    const number = document.createElement("b");
-    number.style.setProperty("--car-accent", car.accent);
-    number.textContent = car.number;
-    const badge = document.createElement("span");
-    badge.className = "pace";
-    badge.dataset.mode = car.dnf ? "DNF" : (car.pace_mode || "STANDARD");
-    badge.textContent = badge.dataset.mode;
-    const ballast = document.createElement("span");
-    ballast.className = "ballast-badge";
-    ballast.textContent = `+${car.ballast_kg} kg`;
-    ballast.title = "Active ballast";
-    const badges = document.createElement("div");
-    badges.className = "car-badges";
-    badges.append(badge, ballast);
-    name.append(number, car.model, badges);
-    row.insertCell().textContent = car.laps;
-    const gap = row.insertCell();
-    gap.textContent = car.dnf ? "DNF" : car.rank === 1 ? "—" : car.gap >= 1000 ? `+${(car.gap / 1000).toFixed(1)}k` : `+${car.gap.toFixed(1)}`;
-    gap.title = `${car.gap.toFixed(1)} m`;
-    row.insertCell().textContent = car.tire_temp.toFixed(0);
-    row.insertCell().textContent = percent(car.tire_grip, 1);
-    row.insertCell().textContent = percent(car.fuel_frac);
-    row.insertCell().textContent = car.pit_stops;
+  const now = performance.now();
+  for (const [category, key] of [["HY", "hy"], ["GT3", "gt3"]]) {
+    const cars = state.cars.filter(car => car.class === category);
+    const body = $(`standings-${key}`);
+    const count = cars.filter(car => !car.dnf).length;
+    $(`${key}-class-count`).textContent = `${count} running`;
+    if (!cars.length) {
+      if (!body.querySelector(".timing-empty")) {
+        const row = body.insertRow();
+        row.className = "timing-empty";
+        row.insertCell().colSpan = 4;
+      }
+      body.rows[0].cells[0].textContent = category === "HY" ? "No Hypercars entered" : "No LMGT3 cars entered";
+      continue;
+    }
+    body.querySelector(".timing-empty")?.remove();
+    const reordered = cars.length !== body.rows.length || cars.some((car, index) => body.rows[index]?.dataset.car !== car.id);
+    const previous = reordered && !reset && !reducedMotion.matches
+      ? new Map(Array.from(body.rows, row => [row, row.getBoundingClientRect().top])) : null;
+    const focused = document.activeElement;
+    for (const [index, car] of cars.entries()) {
+      if (!standingsRows.has(car.id)) standingsRows.set(car.id, makeStanding(car.id));
+      const item = standingsRows.get(car.id);
+      updateStanding(item, car, now);
+      if (body.rows[index] !== item.row) body.insertBefore(item.row, body.rows[index] || null);
+    }
+    if (focused instanceof HTMLButtonElement && body.contains(focused) && document.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
+    }
+    if (previous) {
+      for (const row of body.rows) row.getAnimations().forEach(animation => animation.cancel());
+      const motions = Array.from(previous, ([row, top]) => [row, top - row.getBoundingClientRect().top]);
+      for (const [row, shift] of motions) {
+        if (Math.abs(shift) > 1) row.animate(
+          [{ transform: `translateY(${shift}px)` }, { transform: "translateY(0)" }],
+          { duration: 310, easing: "cubic-bezier(.2,.75,.25,1)" },
+        );
+      }
+    }
   }
 }
 
@@ -662,15 +783,6 @@ $("reset").onclick = () => {
   flushSliders();
   send({ type: "reset" });
 };
-for (const button of document.querySelectorAll("[data-class]")) {
-  button.onclick = () => {
-    leaderboardClass = button.dataset.class;
-    document.querySelectorAll("[data-class]").forEach(item => {
-      item.setAttribute("aria-pressed", item === button);
-    });
-    renderTable();
-  };
-}
 $("standings").onclick = event => {
   const row = event.target.closest("[data-car]");
   if (row) selectCar(row.dataset.car);
@@ -960,43 +1072,17 @@ function polygon(ctx, points, color) {
   ctx.fill();
 }
 
-function sprite(ctx, car, x, y, angle, lengthScale, widthScale) {
+function carDot(ctx, car, x, y, scale, radius) {
   ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  if (car.dnf) ctx.globalAlpha *= 0.55;
-  ctx.scale(lengthScale * (car.class === "HY" ? 0.5 : 6.25 / 11.5), widthScale);
-  ctx.fillStyle = "#090c10";
-  ctx.fillRect(-5.4, -3.7, 10.4, 7.4);
-  if (car.class === "HY") {
-    polygon(ctx, [[-6, -2.9], [3.5, -3.1], [6.4, -2.1], [6.4, 2.1], [3.5, 3.1], [-6, 2.9]], car.color);
-    polygon(ctx, [[-3.8, -0.8], [1.7, -1.5], [4.7, 0], [1.7, 1.5], [-3.8, 0.8]], "#17212b");
-    ctx.fillStyle = car.accent;
-    ctx.fillRect(-5.9, -3.7, 1.4, 7.4);
-    ctx.fillRect(4.6, -2.45, 1.4, 0.7);
-    ctx.fillRect(4.6, 1.75, 1.4, 0.7);
-  } else {
-    polygon(ctx, [[-5.6, -2.5], [-4.5, -3.4], [4, -3.4], [5.9, -2.2], [5.9, 2.2], [4, 3.4], [-4.5, 3.4], [-5.6, 2.5]], car.color);
-    polygon(ctx, [[-2.8, -2.45], [1.35, -1.9], [2.35, -1.25], [2.35, 1.25], [1.35, 1.9], [-2.8, 2.45]], "#17212b");
-    ctx.fillStyle = car.accent;
-    ctx.fillRect(-5.6, -2.9, 1.1, 5.8);
-    ctx.fillRect(4.4, -2.4, 1.2, 0.8);
-    ctx.fillRect(4.4, 1.6, 1.2, 0.8);
-  }
-  if (car.decel > 5) {
-    ctx.fillStyle = "#ff3549";
-    ctx.shadowColor = "#ff2942";
-    ctx.shadowBlur = 5;
-    const rear = car.class === "HY" ? -6 : -5.6;
-    ctx.fillRect(rear, -2.7, 1.6, 1.4);
-    ctx.fillRect(rear, 1.3, 1.6, 1.4);
-  }
+  if (car.dnf) ctx.globalAlpha *= 0.5;
+  ctx.beginPath();
+  ctx.arc(x, y, radius / scale, 0, 2 * Math.PI);
+  ctx.fillStyle = car.class === "HY" ? "#fb6373" : "#f9b359";
+  ctx.fill();
+  ctx.lineWidth = 1.15 / scale;
+  ctx.strokeStyle = focused(car) ? "#f4fbff" : "#0c121b";
+  ctx.stroke();
   ctx.restore();
-}
-
-function spriteScales(view) {
-  const unitsPerMeter = view.pixelsPerMeter / view.scale;
-  return [track.car_length * unitsPerMeter / 6.25, track.car_width * unitsPerMeter / 7.4];
 }
 
 function carFootprint(car) {
@@ -1159,10 +1245,6 @@ function mapCarPosition(car, view, distance = car.visualY, lateral = car.x) {
   const turn = Math.atan2(Math.sin(heading - road[2]), Math.cos(heading - road[2]));
   return [mix(road[0], x - Math.sin(heading) * offset, weight),
     mix(road[1], y + Math.cos(heading) * offset, weight), road[2] + turn * weight];
-}
-
-function carHeading(car, tangent) {
-  return tangent + Math.atan2(car.vx * track.lane_width, Math.max(car.v, car.rejoin_state ? 3 : 12));
 }
 
 function courseView(previous, scale, minLaneWidth, maxLaneWidth) {
@@ -1403,16 +1485,12 @@ function drawMap(cars, leader) {
     ctx.fillText(text, anchor, clamp(y, (8 - mapY) / mapScale, (h - 20 - mapY) / mapScale));
   }
   mapHits.length = 0;
-  const [spriteSize, spriteWidth] = spriteScales(view);
   for (const car of cars) {
     const [x, y, tangent] = mapCarPosition(car, view);
     drawSpinSmoke(ctx, car, x, y, tangent, view.scale);
-    sprite(ctx, car, x, y, carHeading(car, tangent), spriteSize, spriteWidth);
+    carDot(ctx, car, x, y, mapScale, 3.8);
     drawServiceRing(ctx, car, x, y, mapScale, 5.5);
     mapHits.push({ x: mapX + x * mapScale, y: mapY + y * mapScale, car });
-  }
-  for (const car of cars.filter(focused)) {
-    drawClearance(ctx, car, (distance, lane) => mapCarPosition(car, view, distance, lane).slice(0, 2), 0.7);
   }
   if (leader) {
     const [x, y] = mapCarPosition(leader, view);
@@ -1446,15 +1524,15 @@ function drawLeaderCamera(cars, leader) {
   drawSlipstream(ctx, cars, view);
   drawIncidentEffects(ctx, view);
 
-  const [spriteSize, spriteWidth] = spriteScales(view);
   for (const car of cars) {
     const [x, y, tangent] = mapCarPosition(car, view);
     if (Math.abs(x - leadX) * zoom > w / 2 + 10 || Math.abs(y - leadY) * zoom > h / 2 + 10) continue;
     drawSpinSmoke(ctx, car, x, y, tangent, view.scale);
-    sprite(ctx, car, x, y, carHeading(car, tangent), spriteSize, spriteWidth);
+    carDot(ctx, car, x, y, zoom, 5);
     drawServiceRing(ctx, car, x, y, zoom, 8);
-    if (demoArmed) cameraHits.push({ x: w / 2 + (x - leadX) * zoom, y: h / 2 + (y - leadY) * zoom, car });
+    cameraHits.push({ x: w / 2 + (x - leadX) * zoom, y: h / 2 + (y - leadY) * zoom, car });
   }
+  leaderRing(ctx, leadX, leadY, zoom, 7);
   ctx.restore();
 }
 
@@ -1678,7 +1756,6 @@ $("map").onclick = event => {
 };
 
 $("leader-view").onclick = event => {
-  if (!demoArmed) return;
   const car = nearest(cameraHits, event.offsetX, event.offsetY, 12);
   if (car) selectCar(car.id);
 };

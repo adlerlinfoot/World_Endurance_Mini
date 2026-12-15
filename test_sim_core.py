@@ -572,13 +572,41 @@ class RaceIncidentTests(unittest.TestCase):
         sim.speed[:] = sim.integrated_speed[:] = 52
         sim._mechanical_event(0, Problem.TERMINAL_DNF)
         sim.step()
-        self.assertLessEqual(sim.speed[1], FCY_SPEED)
+        self.assertGreater(sim.speed[1], FCY_SPEED)
+        self.assertLess(sim.speed[1], 52)
         self.assertEqual(sim.snapshot()["leader_id"], "HY-2")
         self.assertEqual(sim.snapshot()["local_yellows"][0]["y"], 1150)
         sim.step(round(12 / DT))
         self.assertEqual(sim.x[0], -1.95)
         self.assertEqual(sim.speed[0], 0)
         self.assertFalse(sim.snapshot()["local_yellows"])
+
+    def test_fcy_brakes_with_normal_deceleration_and_preserves_distance(self):
+        sim = Simulation(2, 0, seed=42)
+        sim.progress[:] = [3000, 3200]
+        sim.speed[:] = sim.integrated_speed[:] = [70, 66]
+        sim._deploy_fcy(25, 0, "Test")
+        before = sim.progress.copy()
+        sim.step()
+        self.assertTrue(np.all(sim.speed > FCY_SPEED))
+        self.assertTrue(np.all((np.array([70, 66]) - sim.speed) / DT < 30))
+        self.assertTrue(np.all(sim.decel > 0))
+        np.testing.assert_allclose(sim.progress - before, 0.5 * (np.array([70, 66]) + sim.speed) * DT)
+        sim.step(round(4 / DT))
+        np.testing.assert_allclose(sim.speed, FCY_SPEED)
+
+    def test_fcy_from_an_impact_does_not_snap_an_uninvolved_car(self):
+        sim = Simulation(3, 0, seed=42, crashes_enabled=True)
+        sim.progress[:] = [600, 606, 3000]
+        sim.x[:] = 0
+        sim.speed[:] = sim.integrated_speed[:] = [89, 34, 70]
+        sim.impact_rng = self.FixedRandom(0.55)
+        sim.step()
+        self.assertGreater(sim.fcy_until, sim.time)
+        self.assertGreater(sim.speed[2], FCY_SPEED)
+        self.assertGreater(sim.decel[2], 0)
+        self.assertLess(sim.decel[2], 30)
+        self.assertGreater(sim.progress[2] - 3000, 3)
 
     def test_crash_detection_respects_switch_and_cooldown(self):
         for enabled in (False, True):
@@ -728,6 +756,7 @@ class RaceIncidentTests(unittest.TestCase):
                     np.testing.assert_allclose(sim.damage_grip, 0.88)
                 elif kind == "pileup":
                     self.assertTrue(all(sim.repair & sim.pit_armed))
+                    sim.step(round(3 / DT))
                     self.assertTrue(all(sim.speed <= FCY_SPEED))
                 else:
                     self.assertTrue(all(sim.retired))

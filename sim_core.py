@@ -1211,9 +1211,9 @@ class Simulation:
             self._plan_recovery(road_gaps, on_road, speed, target, spinning)
         pulling_off = self.retired & (self.problem == Problem.TERMINAL_DNF) & (self.x != self.runoff_x)
         target[self.retired] = np.where(pulling_off[self.retired], 12.0, 0.0)
-        speed_limit = np.minimum(np.where(yellow, FCY_SPEED, inf), np.where(puncture, PUNCTURE_SPEED, inf))
+        speed_limit = np.where(puncture, PUNCTURE_SPEED, inf)
         speed_limit = np.minimum(speed_limit, np.where(self.repair, 0.45 * self.parameters[:, 0], inf))
-        target = np.minimum(target, speed_limit)
+        target = np.minimum(target, np.minimum(speed_limit, np.where(yellow, FCY_SPEED, inf)))
         next_x, swept = self._steering_step(gaps)
         target = np.where(self.grid_car & (self.progress < 0), np.minimum(target, GRID_SPEED), target)
 
@@ -1298,8 +1298,9 @@ class Simulation:
             # applying the traffic clearance envelope.
             self._check_crashes(road_gaps, next_x, advance, next_speed, speed)
             if self.time < self.fcy_until:
-                speed_limit = np.minimum(speed_limit, FCY_SPEED)
-                next_speed = np.minimum(next_speed, speed_limit)
+                # The flag can come out mid-tick. Uninvolved drivers still
+                # need to brake from their current speed to meet the target.
+                next_speed = np.minimum(next_speed, np.maximum(FCY_SPEED, speed - braking * DT))
             advance = np.minimum(advance, 0.5 * (np.minimum(speed, speed_limit) + next_speed) * DT)
         advance[self.retired & ~pulling_off] = 0.0
         room = np.maximum(0, body_gaps - MIN_HEADWAY - 1e-9)
