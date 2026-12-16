@@ -58,9 +58,11 @@ python -m pip install -r requirements.txt
 python run_experiments.py
 ```
 
-The dashboard has separate **Run preview** and **Run full sweep** buttons. These use separate folders in `results/` and run independently of the live race.
+Use **Hypercar policy** and **LMGT3 policy** under **Simulation controls** to switch protocols during a race. The defaults are Selective and Hold line.
 
-The runner uses seeds 1000–1029 and a 40-lap winner's distance, with 12 Hypercars, normal stint timing, crashes and mechanical problems enabled. It runs 330 labelled trials and simulates 300 distinct races. The 16-LMGT3 reference race and the 1× hazard reference race share the same configuration at each seed. Sweep B uses 16 LMGT3s and applies the stated ballast to Toyota, BMW and Ferrari. The remaining constructors keep their baseline ballast. Sweep C uses 16 LMGT3s and the baseline BoP. A full run takes several hours at the 50 ms timestep. Completed races are checkpointed under `results/.runs/`. Repeat the same command to resume. Set `--jobs` to control CPU usage.
+**Run full sweep** compares the four traffic policy pairs over the same 20 seeds each, with a 40-lap winner's distance and 16 LMGT3s. **Run preview** uses one seed and one lap per pair as a pipeline check. Both run independently of the live race and display a comparison with a downloadable `traffic_policy_comparison.csv`. The table averages each race's class lap means and its one-second lead-lap gap σ samples. The incident rate pools collisions and mechanical faults through the end of tracking per 100 completed car-laps across both classes.
+
+The CLI defaults to 30 seeds starting at 1000 and a 40-lap winner's distance, with 12 Hypercars, normal stint timing, crashes and mechanical problems enabled. It includes the original density, ballast, and hazard sweeps plus the four traffic-policy pairs. Pass `--sweep policies` or `--sweep baseline` to run a subset. Identical configurations share one simulation per seed. Completed races are checkpointed under `results/.runs/`. Repeat the same command to resume. Set `--jobs` to control CPU usage.
 
 For a separate pipeline check, use `python run_experiments.py --laps 1 --seeds 1 --output results/smoke`. The three PNGs use 300 dpi. `monte_carlo_summary.csv` has one row per seed and regime, and `lap_telemetry.csv` contains one row per completed timed lap. Blank fields indicate unavailable comparisons. The smoke sample is for validation of the pipeline.
 

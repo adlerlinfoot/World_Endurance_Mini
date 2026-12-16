@@ -18,6 +18,34 @@ from sim_core import (
 
 
 class SimulationTests(unittest.TestCase):
+    def test_live_traffic_policies_change_an_approach_without_resetting(self):
+        def approach(hypercar, gt3, distance=100, gap=60):
+            sim = Simulation(1, 1, seed=42)
+            sim.set_traffic_policies(hypercar, gt3)
+            corner = next(segment for segment in SEGMENTS if segment.name == "Dunlop Chicane")
+            sim.progress[:] = [corner.start - distance, corner.start - distance + gap]
+            sim.x[:] = 0
+            sim.speed[:] = sim.integrated_speed[:] = [40, 30]
+            sim.step()
+            self.assertEqual(sim.steps, 1)
+            return sim
+
+        greedy = approach("greedy", "hold_line")
+        selective = approach("selective", "hold_line")
+        yielding = approach("selective", "yield")
+        self.assertEqual(greedy.pass_leader[0], 1)
+        self.assertEqual(greedy.throttle[0], 1)
+        self.assertEqual(selective.pass_leader[0], -1)
+        self.assertEqual(selective.throttle[0], 0.25)
+        self.assertLess(selective.speed[0], 40)
+        self.assertEqual(selective.target_x[1], 0)
+        self.assertEqual(yielding.target_x[1], 0.85)
+        self.assertEqual(yielding.throttle[1], 0.85)
+        self.assertEqual(approach("selective", "hold_line", gap=111).throttle[0], 1)
+        self.assertEqual(approach("selective", "hold_line", distance=130).throttle[0], 1)
+        yielding.reset(seed=42)
+        self.assertEqual(yielding.snapshot()["gt3_policy"], "yield")
+
     def test_gap_spread_excludes_untimed_and_lapped_cars(self):
         sim = Simulation(4, 0, seed=42)
         sim.progress[:] = [2 * TRACK_LENGTH + 100, 2 * TRACK_LENGTH + 80, 2 * TRACK_LENGTH + 40, 120]

@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -37,6 +37,8 @@ class Configure(Command):
     stint_speed: Literal[1, 4] | None = None
     crashes_enabled: bool | None = None
     problems_enabled: bool | None = None
+    hypercar_policy: Literal["greedy", "selective"] | None = None
+    gt3_policy: Literal["hold_line", "yield"] | None = None
 
 
 class Pause(Command):
@@ -133,6 +135,7 @@ class Race:
                 self.sim.crashes_enabled = message.crashes_enabled
             if message.problems_enabled is not None:
                 self.sim.problems_enabled = message.problems_enabled
+            self.sim.set_traffic_policies(message.hypercar_policy, message.gt3_policy)
         elif isinstance(message, Pause):
             self.paused = message.paused
         elif isinstance(message, DemoProblem):
@@ -214,8 +217,20 @@ async def experiment_status():
     if experiment_process is None:
         return {"status": "idle"}
     result = experiment_process.poll()
-    return {"status": "running" if result is None else "complete" if result == 0 else "failed",
-            "output": str(experiment_folder.relative_to(INDEX.parent.parent))}
+    response = {"status": "running" if result is None else "complete" if result == 0 else "failed",
+                "output": str(experiment_folder.relative_to(INDEX.parent.parent))}
+    if result == 0:
+        response["comparison"] = json.loads((experiment_folder / "traffic_policy_comparison.json").read_text("utf-8"))
+        response["csv_url"] = "/api/experiments/comparison.csv"
+    return response
+
+
+@app.get("/api/experiments/comparison.csv")
+async def download_policy_comparison():
+    if experiment_process is None or experiment_process.poll() != 0:
+        raise HTTPException(status_code=404, detail="No completed traffic-policy comparison.")
+    return FileResponse(experiment_folder / "traffic_policy_comparison.csv", media_type="text/csv",
+                        filename="traffic_policy_comparison.csv")
 
 
 @app.post("/api/experiments")
@@ -227,9 +242,11 @@ async def start_experiment(preset: Literal["preview", "full"] = "preview"):
     experiment_folder = root / "results" / ("dashboard-preview" if preset == "preview" else "dashboard-full")
     experiment_folder.mkdir(parents=True, exist_ok=True)
     args = [sys.executable, "-u", str(root / "run_experiments.py"), "--output", str(experiment_folder),
-            "--jobs", "2"]
+            "--jobs", "2", "--sweep", "policies"]
     if preset == "preview":
         args += ["--laps", "1", "--seeds", "1"]
+    else:
+        args += ["--seeds", "20"]
     with (experiment_folder / "run.log").open("a", encoding="utf-8") as log:
         experiment_process = subprocess.Popen(args, cwd=root, stdout=log, stderr=subprocess.STDOUT,
                                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

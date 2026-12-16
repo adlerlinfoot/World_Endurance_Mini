@@ -158,6 +158,15 @@
   .race-flag[data-yellow=true], .incident-feed [data-yellow=true] { color: #f7ce66; }
   .race-flag[data-red=true] { color: #ff6574; }
   #experiment-status { margin-top: 8px; font-size: .72rem; color: var(--muted); }
+  .policy-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+  .policy-controls label { display: grid; gap: 4px; font-size: .75rem; }
+  .policy-controls select { width: 100%; }
+  .policy-results-scroll { overflow-x: auto; }
+  #policy-results { margin-top: 8px; font-size: .72rem; }
+  #policy-results table { border-collapse: collapse; width: 100%; }
+  #policy-results th, #policy-results td { padding: 6px; text-align: right; border-bottom: 1px solid var(--border); }
+  #policy-results th:first-child, #policy-results td:first-child { text-align: left; }
+  #policy-results a { display: inline-block; margin-top: 8px; color: var(--lime); }
   .ballast-controls { border-top: 1px solid var(--border); padding: 10px 12px; }
   .ballast-controls h3 { margin: 0 0 3px; font-size: .78rem; }
   #ballast-selection, #ballast-status, #selected-telemetry { margin: 0; font-size: .7rem; color: var(--muted); }
@@ -408,6 +417,20 @@
               <div class="ranges"><span>0</span><span>62</span></div>
             </div>
             <p id="traffic-mode">Mixed-class traffic</p>
+            <div class="policy-controls">
+              <label>Hypercar policy
+                <select id="hypercar_policy" disabled>
+                  <option value="selective" selected>Selective</option>
+                  <option value="greedy">Greedy</option>
+                </select>
+              </label>
+              <label>LMGT3 policy
+                <select id="gt3_policy" disabled>
+                  <option value="hold_line" selected>Hold line</option>
+                  <option value="yield">Yield</option>
+                </select>
+              </label>
+            </div>
             <span class="speed-label" id="speed-label">Simulation speed</span>
             <div class="buttons" id="speed-buttons" role="group" aria-labelledby="speed-label">
               <button data-speed="1" aria-pressed="true" disabled>1×</button>
@@ -446,6 +469,15 @@
         <div class="controls-body">
           <div class="buttons"><button data-experiment="preview">Run preview</button><button data-experiment="full">Run full sweep</button></div>
           <p id="experiment-status" role="status"></p>
+          <div id="policy-results" hidden>
+            <div class="policy-results-scroll">
+              <table aria-label="Traffic policy comparison">
+                <thead><tr><th scope="col">Policy pair</th><th scope="col">HY lap (s)</th><th scope="col">Gap σ (m)</th><th scope="col">Incidents / 100 laps</th><th scope="col">GT3 lap (s)</th></tr></thead>
+                <tbody id="policy-results-body"></tbody>
+              </table>
+            </div>
+            <a id="policy-csv" download>Download comparison CSV</a>
+          </div>
         </div>
       </section>
       <section class="panel" aria-labelledby="metrics-heading">
@@ -489,13 +521,15 @@ const frames = [];
 const RENDER_DELAY = 110;
 const history = [];
 const pending = new Map();
+const policyKeys = ["hypercar_policy", "gt3_policy"];
 const incidentButtons = document.querySelectorAll("[data-incident]");
 const effects = [];
 const effectDuration = { rub: 950, spin: 2100, gravel: 1400, pileup: 1600, fireball: 2300 };
 let lastIncident = -2;
 let effectTime = 0;
 const controls = [
-  $("hypercars"), $("gt3"), $("pause"), $("reset"), ...document.querySelectorAll("[data-speed], [data-stint]"), ...incidentButtons,
+  $("hypercars"), $("gt3"), $("pause"), $("reset"), ...policyKeys.map($),
+  ...document.querySelectorAll("[data-speed], [data-stint]"), ...incidentButtons,
 ];
 const mapHits = [], cameraHits = [], stripHits = [];
 let demoArmed = false, demoPending = false;
@@ -643,6 +677,13 @@ function updateTelemetry() {
       pending.delete(key);
       $(key).value = state[key];
       $(outputId).value = state[key];
+    }
+  }
+  for (const key of policyKeys) {
+    const request = pending.get(key);
+    if (!request || state[key] === request.value || performance.now() > request.deadline) {
+      pending.delete(key);
+      $(key).value = state[key];
     }
   }
   $("traffic-mode").textContent = state.gt3 === 0 ? "Hypercar-only baseline" : "Mixed-class traffic";
@@ -825,6 +866,12 @@ for (const [key, outputId] of [["hypercars", "hy-value"], ["gt3", "gt-value"]]) 
     sliderTimer = setTimeout(flushSliders, 100);
   });
   $(key).addEventListener("change", flushSliders);
+}
+for (const key of policyKeys) {
+  $(key).onchange = () => {
+    pending.set(key, { value: $(key).value, sent: false });
+    flushSliders();
+  };
 }
 $("speed-buttons").onclick = event => {
   const speed = Number(event.target.dataset.speed);
@@ -1925,6 +1972,20 @@ function render(now) {
 }
 const experimentButtons = document.querySelectorAll("[data-experiment]");
 let experimentTimer;
+function showPolicyComparison(job) {
+  $("policy-results").hidden = !job.comparison?.length;
+  if ($("policy-results").hidden) return;
+  const labels = { greedy: "Greedy", selective: "Selective", hold_line: "Hold line", yield: "Yield" };
+  const metrics = ["hy_lap_mean_s", "lead_lap_gap_sigma_m", "incidents_per_100_laps", "gt3_lap_mean_s"];
+  $("policy-results-body").replaceChildren(...job.comparison.map(result => {
+    const row = document.createElement("tr");
+    row.insertCell().textContent = `${labels[result.hypercar_policy]} / ${labels[result.gt3_policy]}`;
+    row.title = `${result.finished_runs} of ${result.runs} runs reached the flag`;
+    for (const key of metrics) row.insertCell().textContent = result[key]?.toFixed(2) ?? "—";
+    return row;
+  }));
+  $("policy-csv").href = job.csv_url;
+}
 async function checkExperiment(preset) {
   clearTimeout(experimentTimer);
   try {
@@ -1934,6 +1995,7 @@ async function checkExperiment(preset) {
     const job = await response.json();
     experimentButtons.forEach(button => { button.disabled = job.status === "running"; });
     $("experiment-status").textContent = job.status === "idle" ? "" : `${job.status} · ${job.output}`;
+    showPolicyComparison(job);
     if (job.status === "running") experimentTimer = setTimeout(checkExperiment, 2000);
   } catch {
     $("experiment-status").textContent = "Experiment status unavailable";

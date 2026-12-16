@@ -12,7 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
-from statistics import median
+from statistics import mean, median
 
 import numpy as np
 
@@ -24,6 +24,7 @@ TOP_CONSTRUCTORS = {"Toyota", "BMW", "Ferrari"}
 PRE_FCY_SECONDS = 20.0
 MECHANICAL_EVENTS = {"puncture", "hybrid_reset", "brake_fade", "terminal_dnf"}
 CONTACT_EVENTS = {"rub", "spin", "pileup", "fireball"}
+POLICY_PAIRS = tuple((hy, gt) for hy in ("greedy", "selective") for gt in ("hold_line", "yield"))
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,8 @@ class RaceConfig:
     gt3: int
     top_ballast_kg: int | None
     hazard_mult: float
+    hypercar_policy: str = "selective"
+    gt3_policy: str = "hold_line"
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,7 @@ class RaceLog:
         self.finished_laps = np.zeros(size, dtype=int)
         self.flag_time = math.inf
         self.flag_gap = None
+        self.gap_spreads = []
         self.rows = []
         self.events = []
         self.windows = []
@@ -93,6 +97,10 @@ class RaceLog:
                 at_flag = sim.progress[:sim.hypercars] - advance[:sim.hypercars] * (end - self.flag_time) / DT
                 order = np.sort(at_flag[~sim.retired[:sim.hypercars]])[::-1]
                 self.flag_gap = float(order[0] - order[3]) if order.size >= 4 else None
+        if end <= self.flag_time and (sim.steps + 1) % round(1 / DT) == 0:
+            lead_lap = sim.lead_lap_progress()
+            if lead_lap.size >= 3:
+                self.gap_spreads.append(float(np.std(np.diff(lead_lap))))
         for i, finish in zip(changed, times):
             entry = sim.entries[i]
             # Carry the fraction after the timing line into the following lap.
@@ -192,7 +200,8 @@ class ObservedRace(Simulation):
     def __init__(self, config, log):
         self.log = log
         super().__init__(HYPERCARS, config.gt3, seed=config.seed, problems_enabled=True,
-                         crashes_enabled=True, hazard_mult=config.hazard_mult, tick_observer=log.sample)
+                         crashes_enabled=True, hazard_mult=config.hazard_mult, tick_observer=log.sample,
+                         hypercar_policy=config.hypercar_policy, gt3_policy=config.gt3_policy)
         if config.top_ballast_kg is not None:
             for i, entry in enumerate(self.entries[:HYPERCARS]):
                 if constructor(entry.model) in TOP_CONSTRUCTORS:
@@ -219,7 +228,9 @@ def run_race(config):
     race = ObservedRace(config, log)
     deadline = 600 * (config.laps + 1)
     while race.time < min(deadline, log.flag_time + 900):
-        if np.all(race.retired[:HYPERCARS] | np.isfinite(log.finished_at[:HYPERCARS])):
+        if np.all(race.retired | np.isfinite(log.finished_at)) or (
+            not math.isfinite(log.flag_time) and np.all(race.retired[:HYPERCARS])
+        ):
             break
         race.step(1)
     finishers = np.flatnonzero(np.isfinite(log.finished_at[:HYPERCARS]))
@@ -233,9 +244,12 @@ def run_race(config):
     fcy_upsets = podium_upsets & {car for car, gain in gains if gain > 0}
     hy_rows = [row for row in log.rows if row["class"] == "HY"]
     lap_times = [row["lap_time_s"] for row in hy_rows]
+    gt3_times = [row["lap_time_s"] for row in log.rows if row["class"] == "GT3"]
+    completed_laps = len(log.rows)
     counts = Counter(kind for time, kind in log.events if time <= flag)
     collisions = sum(counts[event] for event in CONTACT_EVENTS)
     mechanical = sum(counts[event] for event in MECHANICAL_EVENTS)
+    incidents_through_finish = sum(kind in CONTACT_EVENTS or kind in MECHANICAL_EVENTS for _, kind in log.events)
     fcy_count = sum(start <= flag for start, _ in log.windows)
     fcy_seconds = sum(max(0, min(end, flag) - start) for start, end in log.windows)
     p4_same_lap = len(order) >= 4 and log.finished_laps[order[0]] == log.finished_laps[order[3]]
@@ -245,6 +259,11 @@ def run_race(config):
         "hy_dnf": int(np.count_nonzero(race.retired[:HYPERCARS] & ~np.isfinite(log.finished_at[:HYPERCARS]))),
         "hy_unclassified": int(np.count_nonzero(waiting)),
         "hy_lap_mean_s": float(np.mean(lap_times)) if lap_times else None,
+        "gt3_lap_mean_s": mean(gt3_times) if gt3_times else None,
+        "lead_lap_gap_sigma_m": mean(log.gap_spreads) if log.gap_spreads else None,
+        "completed_car_laps": completed_laps,
+        "incidents_through_finish": incidents_through_finish,
+        "incidents_per_100_laps": 100 * incidents_through_finish / completed_laps if completed_laps else None,
         "hy_lap_sd_s": float(np.std(lap_times, ddof=1)) if len(lap_times) > 1 else None,
         "gt3_delay_per_hy_lap_s": float(np.mean([row["gt3_delay_s"] for row in hy_rows])) if hy_rows else None,
         "hy_wear_pct_per_lap": float(np.mean([row["wear_added_pct"] for row in hy_rows])) if hy_rows else None,
@@ -271,9 +290,14 @@ def run_race(config):
     return summary, log.rows
 
 
-def sweep_cases(seeds, laps):
+def sweep_cases(seeds, laps, sweep="all"):
     plans = defaultdict(list)
     for seed in seeds:
+        if sweep != "baseline":
+            for level, (hy, gt) in enumerate(POLICY_PAIRS, 1):
+                plans[RaceConfig(seed, laps, DEFAULT_GT3, None, 1.0, hy, gt)].append(("D", level))
+        if sweep == "policies":
+            continue
         for level in (0, 8, 16, 24):
             plans[RaceConfig(seed, laps, level, None, 1.0)].append(("A", level))
         for level in (0, 15, 30, 45):
@@ -281,6 +305,25 @@ def sweep_cases(seeds, laps):
         for level in (0.5, 1.0, 2.0):
             plans[RaceConfig(seed, laps, DEFAULT_GT3, None, level)].append(("C", level))
     return plans
+
+
+def policy_comparison(summary):
+    comparisons = []
+    for hy, gt in POLICY_PAIRS:
+        runs = [row for row in summary if row["sweep"] == "D" and
+                (row["hypercar_policy"], row["gt3_policy"]) == (hy, gt)]
+        if not runs:
+            continue
+        completed_laps = sum(row["completed_car_laps"] for row in runs)
+        comparison = {"hypercar_policy": hy, "gt3_policy": gt, "runs": len(runs),
+                      "finished_runs": sum(row["status"] == "finished" for row in runs)}
+        for metric in ("hy_lap_mean_s", "lead_lap_gap_sigma_m", "gt3_lap_mean_s"):
+            values = [row[metric] for row in runs if row[metric] is not None]
+            comparison[metric] = mean(values) if values else None
+        comparison["incidents_per_100_laps"] = (
+            100 * sum(row["incidents_through_finish"] for row in runs) / completed_laps if completed_laps else None)
+        comparisons.append(comparison)
+    return comparisons
 
 
 def checkpoint_run(config, cache, version):
@@ -409,6 +452,7 @@ def main():
     parser.add_argument("--seed-start", type=int, default=1000)
     parser.add_argument("--jobs", type=int, default=max(1, min(8, (os.cpu_count() or 1) - 1)))
     parser.add_argument("--output", type=Path, default=Path("results"))
+    parser.add_argument("--sweep", choices=("all", "baseline", "policies"), default="all")
     args = parser.parse_args()
     if min(args.laps, args.seeds, args.jobs) < 1 or args.seed_start < 0:
         parser.error("laps, seeds and jobs must be positive, and seed-start must be nonnegative.")
@@ -416,7 +460,7 @@ def main():
     cache = args.output / ".runs"
     cache.mkdir(exist_ok=True)
     version = hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name("sim_core.py").read_bytes()).hexdigest()
-    plans = sweep_cases(range(args.seed_start, args.seed_start + args.seeds), args.laps)
+    plans = sweep_cases(range(args.seed_start, args.seed_start + args.seeds), args.laps, args.sweep)
     paths = {}
     work = partial(checkpoint_run, cache=cache, version=version)
     if args.jobs == 1:
@@ -437,7 +481,8 @@ def main():
         run, lap_rows = json.loads(paths[config].read_text(encoding="utf-8"))
         tag = {"sweep": sweep, "level": level, "run_id": f"{sweep}-{level:g}-{seed}"}
         summary.append({**tag, **run})
-        laps.extend({**tag, "seed": seed, **row} for row in lap_rows)
+        laps.extend({**tag, "seed": seed, "hypercar_policy": config.hypercar_policy,
+                     "gt3_policy": config.gt3_policy, **row} for row in lap_rows)
     hazard_groups = defaultdict(list)
     for row in summary:
         if row["sweep"] == "C" and row["status"] == "finished":
@@ -451,7 +496,13 @@ def main():
     write_csv(args.output / "monte_carlo_summary.csv", summary)
     if laps:
         write_csv(args.output / "lap_telemetry.csv", laps)
-    render_figures(args.output, summary, laps)
+    comparison = policy_comparison(summary)
+    if comparison:
+        write_csv(args.output / "traffic_policy_comparison.csv", comparison)
+        path = args.output / "traffic_policy_comparison.json"
+        path.write_text(json.dumps(comparison, allow_nan=False), encoding="utf-8")
+    if args.sweep != "policies":
+        render_figures(args.output, summary, laps)
 
 
 if __name__ == "__main__":

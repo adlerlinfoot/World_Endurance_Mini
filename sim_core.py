@@ -31,6 +31,7 @@ PASS_RANGE = 42.0
 PASS_MIN_GAP = 8.0
 PASS_CLOSING_MARGIN = 0.4
 PASS_MAX_CURVATURE = 0.0025
+POLICY_CORNER_CURVATURE = 0.004
 PASS_DRAG_MULT = 0.988
 PASS_TOW_DECAY = np.exp(-DT / 1.7)
 PASS_REAR_CLEARANCE = 9.0
@@ -220,6 +221,7 @@ DIRECTIONS = np.array([segment.direction for segment in SEGMENTS])
 IS_CORNER = np.isfinite(RADII)
 CORNER_STARTS = STARTS[IS_CORNER]
 CORNER_RADII = RADII[IS_CORNER]
+POLICY_CORNER_STARTS = STARTS[1 / RADII > POLICY_CORNER_CURVATURE]
 PORSCHE_START = next(s.start for s in SEGMENTS if s.name == "Porsche Curves")
 
 
@@ -429,15 +431,26 @@ class Simulation:
 
     def __init__(self, hypercars: int = 12, gt3: int = 16, seed: int | None = None, stint_speed: int = 1,
                  *, problems_enabled: bool = False, crashes_enabled: bool = False, hazard_mult: float = 1.0,
-                 tick_observer=None):
+                 tick_observer=None, hypercar_policy="selective", gt3_policy="hold_line"):
         if not isfinite(hazard_mult) or hazard_mult < 0:
             raise ValueError("Mechanical hazard multiplier must be finite and nonnegative.")
         self.hazard_mult = hazard_mult
         self.tick_observer = tick_observer
         self.problems_enabled = problems_enabled
         self.crashes_enabled = crashes_enabled
+        self.set_traffic_policies(hypercar_policy, gt3_policy)
         self.set_stint_speed(stint_speed)
         self.reset(hypercars, gt3, seed=seed)
+
+    def set_traffic_policies(self, hypercar_policy=None, gt3_policy=None):
+        if hypercar_policy is not None and hypercar_policy not in ("greedy", "selective"):
+            raise ValueError("Hypercar policy must be greedy or selective.")
+        if gt3_policy is not None and gt3_policy not in ("hold_line", "yield"):
+            raise ValueError("LMGT3 policy must be hold_line or yield.")
+        if hypercar_policy is not None:
+            self.hypercar_policy = hypercar_policy
+        if gt3_policy is not None:
+            self.gt3_policy = gt3_policy
 
     def set_stint_speed(self, speed: int):
         if type(speed) is not int or speed not in (1, 4):
@@ -1116,7 +1129,26 @@ class Simulation:
             len(self.entries) >= LARGE_GRID_SIZE and np.max(self.laps) < 2
             and np.any(self.grid_car & (self.laps == 0) & ~self.retired))
 
-    def _plan_steering(self, y, segment, gaps, preferred, released, yellow):
+    def _traffic_protocol(self, y, segment, gaps, eligible):
+        """Identify cross-class encounters before the standard steering and following rules."""
+        if not self.gt3 or not self.hypercars:
+            return np.zeros((3, len(y)), dtype=bool)
+        rows = np.arange(len(y))
+        ahead = np.where(self.is_gt3, gaps, inf)
+        leader = np.argmin(ahead, axis=1)
+        headway = ahead[rows, leader]
+        closing = eligible & ~self.is_gt3 & (headway <= 110) & (self.speed > self.speed[leader])
+        approach = np.min((POLICY_CORNER_STARTS - y[:, None]) % TRACK_LENGTH, axis=1)
+        corner = 1 / RADII[segment] > POLICY_CORNER_CURVATURE
+        greedy = closing & (corner | (approach <= 120)) & (self.hypercar_policy == "greedy")
+        lift = closing & (approach >= 80) & (approach <= 120) & (self.hypercar_policy == "selective")
+        following_hy = np.min(np.where(~self.is_gt3, gaps.T, inf), axis=1)
+        approached = following_hy <= 75 if self.gt3_policy == "yield" else following_hy < 90
+        gt3_controlled = eligible & self.is_gt3 & approached
+        return greedy, lift, gt3_controlled
+
+    def _plan_steering(self, y, segment, gaps, preferred, released, yellow, *,
+                       greedy=False, restricted=False):
         rows = np.arange(len(y))
         next_segment = (segment + 1) % len(SEGMENTS)
         next_entry = LINE_ENTRY[next_segment]
@@ -1127,8 +1159,8 @@ class Simulation:
 
         _, racing_target = sector_at(y + self.speed * DT)
         self.pushing &= np.abs(self.target_x - self.x) > 1e-9
-        can_pass = (released & (1 / RADII[segment] < PASS_MAX_CURVATURE)
-                    & ~lining_up & ~self.pushing & ~yellow)
+        can_pass = (released & (((1 / RADII[segment] < PASS_MAX_CURVATURE) & ~lining_up) | greedy)
+                    & ~self.pushing & ~yellow & ~np.asarray(restricted))
         can_pass &= (np.abs(self.x) <= ON_TRACK_LIMIT) & (self.runoff_until <= self.time) & ~self._ghost_rejoin()
         pass_gap = gaps[rows, np.maximum(self.pass_leader, 0)]
         active_pass = (self.pass_leader >= 0) & ((pass_gap <= 75) | (pass_gap > TRACK_LENGTH - PASS_FINISH_CLEARANCE))
@@ -1159,8 +1191,9 @@ class Simulation:
         clear &= ~np.isfinite(headway[:, None]) | ~near_lane[:, leader].T
         travel = np.abs(PASS_OFFSETS - self.x[:, None])
         merge_time = (travel + np.abs(PASS_OFFSETS - next_entry[:, None])) / MAX_LAT_RATE
-        clear &= ~next_tight[:, None] | (entry_distance[:, None] > self.speed[:, None] * (merge_time + DT))
-        draft = (headway > PASS_MIN_GAP) & (headway < PASS_RANGE)
+        clear &= (np.broadcast_to(greedy, headway.shape)[:, None] | ~next_tight[:, None]
+                  | (entry_distance[:, None] > self.speed[:, None] * (merge_time + DT)))
+        draft = (headway > PASS_MIN_GAP) & (headway < np.where(greedy & self.is_gt3[leader], 110, PASS_RANGE))
         ready = can_pass & ~passing & ~hold & draft & (preferred > self.speed[leader] + PASS_CLOSING_MARGIN)
         for car in np.flatnonzero(ready & np.any(clear, axis=1)):
             if not np.any(clear[car]):
@@ -1173,6 +1206,7 @@ class Simulation:
             # Reserve an accepted lane change for other drivers deciding on
             # this tick, including drivers on the other side of start/finish.
             clear[neighbors[:, car], lane] = False
+            late_pass[car] |= bool(np.broadcast_to(greedy, headway.shape)[car])
 
         lane_open = np.any(clear, axis=1)
         # For a pass already in progress, account for traffic in its target lane.
@@ -1411,8 +1445,12 @@ class Simulation:
         free_speed = np.where(curve | on_pit, top, top * tow * line)
         potential = free_speed / np.sqrt(np.where(draft, PASS_DRAG_MULT, 1.0))
         preferred = np.minimum(np.minimum(potential, corner_cap * pace), approach)
+        policy_active = race & released & ~yellow & (self.runoff_until <= self.time) & ~self.rejoin_pending
+        greedy, lift, gt3_controlled = self._traffic_protocol(y, segment, traffic_gaps, policy_active)
         late_pass, pass_surface, lane_open = self._plan_steering(
-            y, segment, road_gaps, preferred, released & race, yellow)
+            y, segment, road_gaps, np.where(greedy, potential, preferred), released & race, yellow,
+            greedy=greedy, restricted=lift | gt3_controlled)
+        self.target_x[gt3_controlled] = 0.85 if self.gt3_policy == "yield" else 0.0
         if not red and np.any(wreck_ahead >= 0):
             self._avoid_wrecks(wreck_ahead, road_gaps, race & ~self._wreck_mask())
         passing = self.pass_leader >= 0
@@ -1477,15 +1515,15 @@ class Simulation:
                 reaction_eligible = (race & ~yellow & ~passing & (next_corner <= 110)
                                      & (self.impact_until[rows, leader] <= self.time))
                 late_reaction = self._reaction_errors(reaction_eligible, headway, speed - speed[leader])
-            build_gap = (race & ~curve & (next_corner <= LOOKAHEAD) & (headway <= 45.0)
+            build_gap = (race & ~curve & ~greedy & (next_corner <= LOOKAHEAD) & (headway <= 45.0)
                          & (speed > speed[leader] + 2.0) & ~passing & ~lane_open & ~yellow & ~late_reaction)
             target_gap = np.where(build_gap, 16.0, MIN_HEADWAY + speed * self.driver_style[:, 2])
             # The released grid can accelerate in formation with its existing
             # spacing. The regular following buffer applies once lanes open.
             target_gap[self.grid_car & (self.progress < GRID_LANE_HOLD)] = MIN_HEADWAY + 0.8
             room = headway - target_gap
-            lift = np.maximum(speed[leader], speed - 1.2 - 1.8 * np.clip((45 - headway) / 29, 0, 1))
-            target = np.where(build_gap, np.minimum(target, lift), target)
+            gap_target = np.maximum(speed[leader], speed - 1.2 - 1.8 * np.clip((45 - headway) / 29, 0, 1))
+            target = np.where(build_gap, np.minimum(target, gap_target), target)
             follow = np.full(len(y), inf)
             # Steering and race-control constraints are separate from
             # following. On a passing surface, only brake for a blocked exit.
@@ -1514,7 +1552,15 @@ class Simulation:
         self.throttle = np.clip((target - speed) / np.maximum(power * DT, 0.10), 0, 1)
         self.throttle[reacting] = 0.0
         self.throttle[self.retired | spinning] = 0.0
+        throttle_limit = np.where(lift, 0.25, 1.0)
+        if self.gt3_policy == "yield":
+            throttle_limit[gt3_controlled] = 0.85
+        self.throttle *= throttle_limit
         change = np.clip(target - speed, -braking * DT, np.maximum(0, power) * DT)
+        change = np.where(change > 0, change * throttle_limit, change)
+        # A sustained lift also sheds speed through drag before normal braking starts.
+        lift_accel = np.minimum(-0.35, 0.25 * power[lift] - 1.7)
+        change[lift] = np.minimum(change[lift], lift_accel * DT)
         # Leaving a tow takes away power advantage, not the driver's momentum.
         coasting = passing & (power < 0)
         change[coasting] = np.minimum(change[coasting], power[coasting] * DT)
@@ -1632,17 +1678,24 @@ class Simulation:
             self.laps[crossed] = completed[crossed]
             self.lap_jitter[crossed] = self.rng.normal(0.0, 0.15, np.count_nonzero(crossed))
 
+    def lead_lap_progress(self, running_hy=None):
+        if running_hy is None:
+            running_hy = np.flatnonzero(~self.retired[:self.hypercars])
+            running_hy = running_hy[np.argsort(-self.progress[running_hy])]
+        lead_lap_hy = running_hy
+        if running_hy.size:
+            lead_lap_hy = running_hy[np.isfinite(self.timed_from[running_hy]) &
+                                     (self.progress[running_hy[0]] - self.progress[running_hy] < TRACK_LENGTH)]
+        return self.progress[lead_lap_hy]
+
     def snapshot(self) -> dict:
         """Return metrics and fleet data with each class ordered by race progress."""
         order = np.lexsort((-self.progress, self.retired))
         hy_order = order[order < self.hypercars]
         gt_order = order[order >= self.hypercars]
         running_hy = hy_order[~self.retired[hy_order]]
-        lead_lap_hy = running_hy
-        if running_hy.size:
-            lead_lap_hy = running_hy[np.isfinite(self.timed_from[running_hy]) &
-                                     (self.progress[running_hy[0]] - self.progress[running_hy] < TRACK_LENGTH)]
-        gaps = -np.diff(self.progress[lead_lap_hy])
+        lead_lap = self.lead_lap_progress(running_hy)
+        gaps = -np.diff(lead_lap)
         live = order[~self.retired[order]]
         y = self.progress % TRACK_LENGTH
         tire = tire_scalar(self.tire_temp, self.tire_wear) * self.damage_grip
@@ -1680,7 +1733,7 @@ class Simulation:
                 })
         return {
             "time": self.time, "seed": self.active_seed, "generation": self.generation, "hypercars": self.hypercars,
-            "stint_speed": self.stint_speed,
+            "stint_speed": self.stint_speed, "hypercar_policy": self.hypercar_policy, "gt3_policy": self.gt3_policy,
             "leader_id": self.entries[live[0]].id if live.size else None,
             "crashes_enabled": self.crashes_enabled, "problems_enabled": self.problems_enabled,
             "fcy_remaining": max(0.0, self.fcy_until - self.time),
@@ -1694,7 +1747,7 @@ class Simulation:
                               if until > self.time],
             "incidents": list(self.incidents),
             "gt3": self.gt3, "gap_std": float(np.std(gaps)) if gaps.size >= 2 else None,
-            "gap_sample_cars": int(lead_lap_hy.size),
+            "gap_sample_cars": int(lead_lap.size),
             "p1_p2_gap": float(self.progress[running_hy[0]] - self.progress[running_hy[1]]) if running_hy.size > 1 else 0.0,
             "avg_hy_lap": float(np.sum(self.lap_times[:self.hypercars]) / laps) if laps else None,
             "overshoots": self.overshoots, "cars": cars,
