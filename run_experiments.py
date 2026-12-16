@@ -16,7 +16,7 @@ from statistics import mean, median
 
 import numpy as np
 
-from sim_core import DT, PIT_ENTRY, PIT_EXIT, TRACK_LENGTH, PitPhase, Simulation
+from sim_core import DT, PIT_ENTRY, PIT_EXIT, SEGMENTS, TRACK_LENGTH, PitPhase, Simulation, sector_at
 
 HYPERCARS = 12
 DEFAULT_GT3 = 16
@@ -36,6 +36,7 @@ class RaceConfig:
     hazard_mult: float
     hypercar_policy: str = "selective"
     gt3_policy: str = "hold_line"
+    rolling_encounter: bool = False
 
 
 @dataclass(frozen=True)
@@ -202,6 +203,19 @@ class ObservedRace(Simulation):
         super().__init__(HYPERCARS, config.gt3, seed=config.seed, problems_enabled=True,
                          crashes_enabled=True, hazard_mult=config.hazard_mult, tick_observer=log.sample,
                          hypercar_policy=config.hypercar_policy, gt3_policy=config.gt3_policy)
+        if config.rolling_encounter:
+            # Give every policy the same catch. Time full laps from each
+            # car's rolling start, so the preview counts no partial laps.
+            chicane = next(s for s in SEGMENTS if s.name == "Forza / First Mulsanne Chicane")
+            anchor = chicane.start - 110
+            self.progress[:HYPERCARS] = anchor - 22 * np.arange(HYPERCARS)
+            self.progress[HYPERCARS:] = anchor + 63 + 18 * np.arange(config.gt3 - 1, -1, -1)
+            _, self.x[:] = sector_at(self.progress)
+            self.target_x[:] = self.x
+            self.speed[:] = self.integrated_speed[:] = np.where(self.is_gt3, 41, 54)
+            self.timing_line[:] = self.progress
+            self.timed_from[:] = 0
+            self.grid_car[:] = False
         if config.top_ballast_kg is not None:
             for i, entry in enumerate(self.entries[:HYPERCARS]):
                 if constructor(entry.model) in TOP_CONSTRUCTORS:
@@ -290,12 +304,12 @@ def run_race(config):
     return summary, log.rows
 
 
-def sweep_cases(seeds, laps, sweep="all"):
+def sweep_cases(seeds, laps, sweep="all", rolling_encounter=False):
     plans = defaultdict(list)
     for seed in seeds:
         if sweep != "baseline":
             for level, (hy, gt) in enumerate(POLICY_PAIRS, 1):
-                plans[RaceConfig(seed, laps, DEFAULT_GT3, None, 1.0, hy, gt)].append(("D", level))
+                plans[RaceConfig(seed, laps, DEFAULT_GT3, None, 1.0, hy, gt, rolling_encounter)].append(("D", level))
         if sweep == "policies":
             continue
         for level in (0, 8, 16, 24):
@@ -453,6 +467,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=max(1, min(8, (os.cpu_count() or 1) - 1)))
     parser.add_argument("--output", type=Path, default=Path("results"))
     parser.add_argument("--sweep", choices=("all", "baseline", "policies"), default="all")
+    parser.add_argument("--rolling-encounter", action="store_true", help="start policy runs in traffic at the first chicane")
     args = parser.parse_args()
     if min(args.laps, args.seeds, args.jobs) < 1 or args.seed_start < 0:
         parser.error("laps, seeds and jobs must be positive, and seed-start must be nonnegative.")
@@ -460,7 +475,7 @@ def main():
     cache = args.output / ".runs"
     cache.mkdir(exist_ok=True)
     version = hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name("sim_core.py").read_bytes()).hexdigest()
-    plans = sweep_cases(range(args.seed_start, args.seed_start + args.seeds), args.laps, args.sweep)
+    plans = sweep_cases(range(args.seed_start, args.seed_start + args.seeds), args.laps, args.sweep, args.rolling_encounter)
     paths = {}
     work = partial(checkpoint_run, cache=cache, version=version)
     if args.jobs == 1:
@@ -498,6 +513,12 @@ def main():
         write_csv(args.output / "lap_telemetry.csv", laps)
     comparison = policy_comparison(summary)
     if comparison:
+        if args.rolling_encounter:
+            metrics = ("hy_lap_mean_s", "lead_lap_gap_sigma_m", "incidents_per_100_laps", "gt3_lap_mean_s")
+            signatures = {tuple(round(row[key], 2) if row[key] is not None else None for key in metrics)
+                          for row in comparison}
+            if len(signatures) != len(POLICY_PAIRS):
+                raise RuntimeError("The rolling-encounter preview did not distinguish all four policy pairs.")
         write_csv(args.output / "traffic_policy_comparison.csv", comparison)
         path = args.output / "traffic_policy_comparison.json"
         path.write_text(json.dumps(comparison, allow_nan=False), encoding="utf-8")

@@ -43,8 +43,21 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(yielding.throttle[1], 0.85)
         self.assertEqual(approach("selective", "hold_line", gap=111).throttle[0], 1)
         self.assertEqual(approach("selective", "hold_line", distance=130).throttle[0], 1)
+        self.assertEqual(approach("greedy", "hold_line", distance=-45, gap=30).pass_leader[0], 1)
+        self.assertEqual(approach("selective", "hold_line", distance=-45, gap=30).pass_leader[0], -1)
+        self.assertGreater(selective.selective_hold_to[0], selective.progress[0])
+        self.assertEqual(approach("selective", "yield", gap=76).throttle[1], 1)
         yielding.reset(seed=42)
         self.assertEqual(yielding.snapshot()["gt3_policy"], "yield")
+
+    def test_yield_detects_an_approaching_hypercar_across_the_timing_line(self):
+        sim = Simulation(1, 1, seed=42, gt3_policy="yield")
+        sim.progress[:] = [TRACK_LENGTH - 20, TRACK_LENGTH + 40]
+        sim.x[:] = 0
+        sim.speed[:] = sim.integrated_speed[:] = [50, 35]
+        sim.step()
+        self.assertEqual(sim.target_x[1], 0.85)
+        self.assertEqual(sim.throttle[1], 0.85)
 
     def test_gap_spread_excludes_untimed_and_lapped_cars(self):
         sim = Simulation(4, 0, seed=42)

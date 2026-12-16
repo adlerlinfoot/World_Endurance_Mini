@@ -31,7 +31,6 @@ PASS_RANGE = 42.0
 PASS_MIN_GAP = 8.0
 PASS_CLOSING_MARGIN = 0.4
 PASS_MAX_CURVATURE = 0.0025
-POLICY_CORNER_CURVATURE = 0.004
 PASS_DRAG_MULT = 0.988
 PASS_TOW_DECAY = np.exp(-DT / 1.7)
 PASS_REAR_CLEARANCE = 9.0
@@ -119,6 +118,7 @@ INCIDENT_FIELDS = {
     "reverse_left": 0.0, "reverse_speed": 0.0, "reverse_used": False,
     "stranded_since": -inf, "spin_fcy_reported": False, "pileup": False, "marshal_clearing": False,
     "stopped_since": -inf, "stationary_ticks": 0, "despawned": False, "despawn_pit_phase": 0,
+    "selective_hold_to": -inf,
     "rub_until": -inf, "rub_x": 0.0, "reaction_until": -inf, "aero": 1.0, "damage_grip": 1.0, "repair": False,
     "retired": False, "is_gt3": False,
 }
@@ -221,7 +221,12 @@ DIRECTIONS = np.array([segment.direction for segment in SEGMENTS])
 IS_CORNER = np.isfinite(RADII)
 CORNER_STARTS = STARTS[IS_CORNER]
 CORNER_RADII = RADII[IS_CORNER]
-POLICY_CORNER_STARTS = STARTS[1 / RADII > POLICY_CORNER_CURVATURE]
+CURVATURE = 1 / RADII
+# Weight by metres of track and keep whole sectors tied at the cutoff.
+POLICY_CORNER_CURVATURE = float(np.percentile(np.repeat(CURVATURE, ENDS - STARTS), 70))
+POLICY_CORNERS = (CURVATURE > 0) & (CURVATURE >= POLICY_CORNER_CURVATURE)
+POLICY_CORNER_STARTS = STARTS[POLICY_CORNERS]
+POLICY_CORNER_ENDS = ENDS[POLICY_CORNERS]
 PORSCHE_START = next(s.start for s in SEGMENTS if s.name == "Porsche Curves")
 
 
@@ -1132,20 +1137,24 @@ class Simulation:
     def _traffic_protocol(self, y, segment, gaps, eligible):
         """Identify cross-class encounters before the standard steering and following rules."""
         if not self.gt3 or not self.hypercars:
-            return np.zeros((3, len(y)), dtype=bool)
+            return np.zeros((4, len(y)), dtype=bool)
         rows = np.arange(len(y))
         ahead = np.where(self.is_gt3, gaps, inf)
         leader = np.argmin(ahead, axis=1)
         headway = ahead[rows, leader]
         closing = eligible & ~self.is_gt3 & (headway <= 110) & (self.speed > self.speed[leader])
-        approach = np.min((POLICY_CORNER_STARTS - y[:, None]) % TRACK_LENGTH, axis=1)
-        corner = 1 / RADII[segment] > POLICY_CORNER_CURVATURE
+        distances = (POLICY_CORNER_STARTS - y[:, None]) % TRACK_LENGTH
+        next_corner = np.argmin(distances, axis=1)
+        approach = distances[rows, next_corner]
+        corner = POLICY_CORNERS[segment]
         greedy = closing & (corner | (approach <= 120)) & (self.hypercar_policy == "greedy")
         lift = closing & (approach >= 80) & (approach <= 120) & (self.hypercar_policy == "selective")
+        corner_length = POLICY_CORNER_ENDS[next_corner] - POLICY_CORNER_STARTS[next_corner]
+        self.selective_hold_to[lift] = self.progress[lift] + approach[lift] + corner_length[lift]
+        selective_hold = (self.hypercar_policy == "selective") & (self.progress < self.selective_hold_to)
         following_hy = np.min(np.where(~self.is_gt3, gaps.T, inf), axis=1)
-        approached = following_hy <= 75 if self.gt3_policy == "yield" else following_hy < 90
-        gt3_controlled = eligible & self.is_gt3 & approached
-        return greedy, lift, gt3_controlled
+        gt3_controlled = eligible & self.is_gt3 & (following_hy <= 75)
+        return greedy, lift, selective_hold, gt3_controlled
 
     def _plan_steering(self, y, segment, gaps, preferred, released, yellow, *,
                        greedy=False, restricted=False):
@@ -1446,10 +1455,10 @@ class Simulation:
         potential = free_speed / np.sqrt(np.where(draft, PASS_DRAG_MULT, 1.0))
         preferred = np.minimum(np.minimum(potential, corner_cap * pace), approach)
         policy_active = race & released & ~yellow & (self.runoff_until <= self.time) & ~self.rejoin_pending
-        greedy, lift, gt3_controlled = self._traffic_protocol(y, segment, traffic_gaps, policy_active)
+        greedy, lift, selective_hold, gt3_controlled = self._traffic_protocol(y, segment, traffic_gaps, policy_active)
         late_pass, pass_surface, lane_open = self._plan_steering(
             y, segment, road_gaps, np.where(greedy, potential, preferred), released & race, yellow,
-            greedy=greedy, restricted=lift | gt3_controlled)
+            greedy=greedy, restricted=selective_hold | gt3_controlled)
         self.target_x[gt3_controlled] = 0.85 if self.gt3_policy == "yield" else 0.0
         if not red and np.any(wreck_ahead >= 0):
             self._avoid_wrecks(wreck_ahead, road_gaps, race & ~self._wreck_mask())

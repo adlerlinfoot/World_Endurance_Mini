@@ -244,7 +244,7 @@ async def start_experiment(preset: Literal["preview", "full"] = "preview"):
     args = [sys.executable, "-u", str(root / "run_experiments.py"), "--output", str(experiment_folder),
             "--jobs", "2", "--sweep", "policies"]
     if preset == "preview":
-        args += ["--laps", "1", "--seeds", "1"]
+        args += ["--laps", "1", "--seeds", "1", "--rolling-encounter"]
     else:
         args += ["--seeds", "20"]
     with (experiment_folder / "run.log").open("a", encoding="utf-8") as log:
