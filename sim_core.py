@@ -31,6 +31,7 @@ PASS_RANGE = 42.0
 PASS_MIN_GAP = 8.0
 PASS_CLOSING_MARGIN = 0.4
 PASS_MAX_CURVATURE = 0.0025
+SELECTIVE_LIFT_THROTTLE = 0.65
 PASS_DRAG_MULT = 0.988
 PASS_TOW_DECAY = np.exp(-DT / 1.7)
 PASS_REAR_CLEARANCE = 9.0
@@ -1561,14 +1562,14 @@ class Simulation:
         self.throttle = np.clip((target - speed) / np.maximum(power * DT, 0.10), 0, 1)
         self.throttle[reacting] = 0.0
         self.throttle[self.retired | spinning] = 0.0
-        throttle_limit = np.where(lift, 0.25, 1.0)
+        throttle_limit = np.where(lift, SELECTIVE_LIFT_THROTTLE, 1.0)
         if self.gt3_policy == "yield":
             throttle_limit[gt3_controlled] = 0.85
         self.throttle *= throttle_limit
         change = np.clip(target - speed, -braking * DT, np.maximum(0, power) * DT)
         change = np.where(change > 0, change * throttle_limit, change)
         # A sustained lift also sheds speed through drag before normal braking starts.
-        lift_accel = np.minimum(-0.35, 0.25 * power[lift] - 1.7)
+        lift_accel = np.minimum(-0.35, SELECTIVE_LIFT_THROTTLE * power[lift] - 1.7)
         change[lift] = np.minimum(change[lift], lift_accel * DT)
         # Leaving a tow takes away power advantage, not the driver's momentum.
         coasting = passing & (power < 0)

@@ -36,7 +36,7 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(greedy.pass_leader[0], 1)
         self.assertEqual(greedy.throttle[0], 1)
         self.assertEqual(selective.pass_leader[0], -1)
-        self.assertEqual(selective.throttle[0], 0.25)
+        self.assertEqual(selective.throttle[0], 0.65)
         self.assertLess(selective.speed[0], 40)
         self.assertEqual(selective.target_x[1], 0)
         self.assertEqual(yielding.target_x[1], 0.85)
